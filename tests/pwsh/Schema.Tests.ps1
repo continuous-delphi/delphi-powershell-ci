@@ -118,6 +118,7 @@ function Get-SchemaPropertyName {
 
 $schemaFile   = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..' 'schemas' 'delphi-ci.schema.json'))
 $resolverFile = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..' 'source' 'Private' 'Resolve-DelphiCiConfig.ps1'))
+$exampleFile  = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..' 'examples' 'delphi-ci.json'))
 
 # BOTH SIDES ARE READ DEFENSIVELY, AND THAT IS NOT DEFENSIVENESS FOR ITS OWN SAKE.
 # A throw at discovery time does NOT fail the suite. MEASURED: with a trailing comma
@@ -162,6 +163,7 @@ $schemaOnlyKeys = @{
     clean     = @('root')                          # the tree to clean; resolved against the config file's dir
     build     = @('projectFile')                   # the project to build
     run       = @('execute')                       # the command line to run
+    test      = @('execute')                       # the DUnitX test executable to run
     incver    = @('file')                          # the version file to bump
     copy      = @('source', 'destination')         # what to copy, and where to
     compress  = @('source', 'destination')         # what to archive, and where to
@@ -205,6 +207,7 @@ $fileCases = @(
     @{
         SchemaFile          = $schemaFile
         ResolverFile        = $resolverFile
+        ExampleFile         = $exampleFile
         Actions             = @($discoveryParsed.Keys)
         SchemaParseError    = $schemaParseError
         ResolverParseError  = $resolverParseError
@@ -265,6 +268,22 @@ Describe 'delphi-ci.schema.json -- the schema file itself' -ForEach $fileCases {
         }
 
         @($broken) | Should -BeNullOrEmpty -Because "these `$ref pointers resolve to nothing, so whatever they were meant to constrain is unvalidated: $(@($broken) -join ', ')"
+    }
+
+    It 'validates the annotated example config that ships beside it' {
+        # examples/delphi-ci.json is what a config author copies from, and
+        # every $defs block sets additionalProperties:false. An example that
+        # the schema rejects shows up as red squiggles on the file we hand
+        # people as the reference -- and nothing else compares the two.
+        $raw = Get-Content -LiteralPath $ExampleFile -Raw
+
+        # Anti-vacuity: validating {} would pass. Assert the document actually
+        # exercises the pipeline before trusting the verdict.
+        $example = $raw | ConvertFrom-Json
+        $actions = @($example.pipeline | ForEach-Object { $_.action })
+        @($actions).Count | Should -BeGreaterThan 5 -Because "the example should demonstrate a real pipeline; it lists $(@($actions).Count) actions"
+
+        { Test-Json -Json $raw -SchemaFile $SchemaFile -ErrorAction Stop } | Should -Not -Throw
     }
 
 }

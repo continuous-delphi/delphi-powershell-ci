@@ -28,20 +28,22 @@ a single opinionated command surface for local and CI use.
 | [delphi-coverage](https://github.com/continuous-delphi/delphi-coverage) | Code coverage orchestrator for Delphi projects |
 | [delphi-callgraph](https://github.com/continuous-delphi/delphi-callgraph) | Call graph and dependency graph analyzer |
 | [delphi-format](https://github.com/continuous-delphi/delphi-format) | Formats Delphi source with a pluggable engine (formatter.exe / radFormatter) |
+| [delphi-test](https://github.com/continuous-delphi/delphi-test) | Runs a DUnitX test executable, parses its XML, and publishes a badge and a Markdown report |
 
 The standalone tools remain individually usable and separately versioned.
 This repo packages compatible versions together and provides a simpler
 public interface for day-to-day CI workflows.
 
 Additional functionality includes `Invoke-DelphiRun` for executing DUnitX
-test projects or other utilities as needed.
+test projects or other utilities as needed, and `Invoke-DelphiTest` for
+running a DUnitX suite as a reported CI step.
 
 
 ---
 
 ## v1 scope
 
-v1 supports **Clean**, **Format**, **IncVer**, **Build**, **Run**, **Coverage**, **CallGraph**, **Copy**, **Compress**, and **Codesign** steps.
+v1 supports **Clean**, **Format**, **IncVer**, **Build**, **Run**, **Test**, **Coverage**, **CallGraph**, **Copy**, **Compress**, and **Codesign** steps.
 
 ---
 
@@ -191,6 +193,7 @@ be string or array, producing a cross product of builds.
       "verbosity": "minimal"
     },
     "run": { "timeoutSeconds": 10 },
+    "test": { "timeoutSeconds": 300, "summaryLevel": "detailed" },
     "incver": { "target": "", "style": "", "part": "" },
     "callgraph": {
       "engine": "radCallGraph",
@@ -224,6 +227,15 @@ be string or array, producing a cross product of builds.
           "execute": "tests/Win32/Debug/MyApp.Tests.exe" },
         { "name": "Tests Win64 Release",
           "execute": "tests/Win64/Release/MyApp.Tests.exe" }
+      ]
+    },
+    { "action": "Test",
+      "jobs": [
+        { "name": "DUnitX suite",
+          "execute": "tests/Win32/Debug/MyApp.Tests.exe",
+          "badge": "docs/tests.svg",
+          "readme": "README.md",
+          "summary": "docs/test-summary.md" }
       ]
     }
   ]
@@ -289,6 +301,60 @@ The repo-local schema is available at `schemas/delphi-ci.schema.json`.
 
 Default level is `basic`.
 
+### Test action (DUnitX)
+
+`Run` and `Test` both take an `execute`, and the difference matters: **Run checks
+an exit code, Test reads the results.** A DUnitX executable that rejects its
+command line prints a usage error and exits 0 without running a single test,
+which under Run is indistinguishable from a clean pass. Test takes its verdict
+from the XML the suite wrote -- and fails the step when no readable result came
+back at all -- so a green Test step means tests were counted, not merely that a
+process returned.
+
+The step wraps `delphi-test.ps1`, which parses all three DUnitX XML loggers
+(NUnit 2, NUnit 3, and JUnit), and optionally publishes a badge and a Markdown
+report.
+
+| Key / parameter | Default | Purpose |
+|---|---|---|
+| `execute` / `-Execute` | -- | The DUnitX test executable (required) |
+| `resultsFile` / `-TestResultsFile` | `dunitx-results.xml` beside the exe | Where the suite writes its XML |
+| `arguments` / `-TestArguments` | (none) | Raw command line for the test exe, e.g. `--hidebanner --consolemode:Quiet` |
+| `timeoutSeconds` / `-TestTimeoutSeconds` | `300` | Kill the suite after this long |
+| `badge` / `-TestBadge` | (none) | `.svg` writes a self-contained badge; `.json` a Shields.io endpoint document |
+| `badgeLabel` / `-TestBadgeLabel` | `DUnitX` | Left-hand badge text, and the README alt text `readme` looks for |
+| `readme` / `-TestReadme` | (none) | Markdown file whose badge image should be repointed |
+| `summary` / `-TestSummary` | (none) | Markdown report output path |
+| `summaryLevel` / `-TestSummaryLevel` | `detailed` | `compact` (totals), `summary` (totals + failures), `detailed` (adds the fixture rollup) |
+| `summaryTitle` / `-TestSummaryTitle` | the exe name | Heading for the report |
+| `includeTimes` / `-TestIncludeTimes` | `false` | Include durations in the report. Off by default so a committed report does not differ between two identical runs |
+| `failOnIgnored` / `-TestFailOnIgnored` | `false` | Treat ignored tests as failures |
+| `allowFailure` / `-TestAllowFailure` | `false` | Publish the badge and report, record the failures, and still report the step as successful |
+
+Under `allowFailure` the step's `Success` stays `$true` -- that is what keeps the
+pipeline running, which is the whole point of the key -- while `Status` is
+`failing` and `Failed`/`Errors` carry the counts. A summary should read `Status`,
+not `Success`, to report what the tests actually did. The badge and the report
+say `failing` either way.
+
+`arguments` is a **raw command line string**, not an array -- the same shape the
+tool itself takes. Merging two partial command lines produces something neither
+layer asked for, so a job's value replaces the action's rather than extending it.
+
+`summaryLevel` takes the tool's own vocabulary (`compact`, `summary`,
+`detailed`). It overlaps by two words with the unrelated `outputLevel` set used
+by Clean and Format; a value from the wrong set is rejected during config
+resolution, naming the job, rather than failing the child tool's parameter
+binding -- which exits 0 and would read as a pass.
+
+`badge`, `readme`, `summary` and `resultsFile` all resolve relative to the
+action `root`, like every other path in a config file.
+
+```powershell
+Invoke-DelphiCi -Steps Test -TestExecute .\tests\Win32\Debug\MyApp.Tests.exe `
+    -TestBadge .\docs\tests.svg -TestSummary .\docs\test-summary.md
+```
+
 ---
 
 ## Step commands
@@ -324,6 +390,12 @@ Invoke-DelphiIncVer -File .\source\mytool.ps1 `
 
 # Run a pre-built DUnitX test executable
 Invoke-DelphiRun -Execute .\tests\Win32\Debug\MyApp.Tests.exe
+
+# Run a DUnitX suite as a reported test step -- counts, badge, and Markdown report
+Invoke-DelphiTest -Execute .\tests\Win32\Debug\MyApp.Tests.exe `
+    -TestArguments '--hidebanner --consolemode:Quiet' `
+    -TestBadge .\docs\tests.svg -TestReadme .\README.md `
+    -TestSummary .\docs\test-summary.md
 
 # Run code coverage analysis with threshold
 Invoke-DelphiCoverage -Execute .\test\Win32\Debug\MyApp.Tests.exe `
@@ -381,7 +453,7 @@ Or use the included wrapper, which does this automatically:
 ```
 
 The wrapper exposes shorthand parameters for the common steps -- Clean, Build
-(including `-ToolchainRootDir` and `-NoConfig`), Run, and Format. The data-heavy
+(including `-ToolchainRootDir` and `-NoConfig`), Run, Test, and Format. The data-heavy
 actions (IncVer, Copy, Compress, Coverage, CallGraph, Codesign) are intentionally
 **not** exposed as wrapper shorthands; drive them through a pipeline config with
 `-ConfigFile .\delphi-ci.json`. A format-check gate that fails the build when
@@ -403,7 +475,10 @@ Clean and Format step results have `StepName`, `Success`, `Duration`,
 `ExitCode`, `Tool`, and `Message`. Build results add `ProjectFile`, `Hints`,
 `Warnings`, `Errors`, `ExeOutputDir`, and `Output`. IncVer results add `File`,
 `OldVersion`, and `NewVersion`. Run results have `Execute` instead of
-`ProjectFile`. Coverage results add `Execute`, `CoveragePercent`,
+`ProjectFile`. Test results have `Execute` plus `Status`, `Format`, `Total`,
+`Passed`, `Failed`, `Errors`, `Ignored`, `Executed`, `PassRate`,
+`DurationSeconds`, `FixtureCount`, `Failures`, `Badge`, `Readme`, and
+`Summary`. Coverage results add `Execute`, `CoveragePercent`,
 `LinesCovered`, `LinesTotal`, `ThresholdMet`, `OutputDir`, and `Badge`.
 CallGraph results add `Engine`, `Inputs`, `OutputDir`, `Formats`, `Files`,
 and `Summary`. Copy results add `Source`, `Destination`, `FileCount`,
@@ -443,6 +518,7 @@ tools (included, no install needed)
   delphi-coverage.ps1
   delphi-callgraph.ps1
   delphi-format.ps1
+  delphi-test.ps1
 source/                 PowerShell module source
   Delphi.PowerShell.CI.psm1
   bundled-tools/        Packaged standalone
@@ -486,9 +562,11 @@ PSScriptAnalyzerSettings.psd1   Lint rules (used by the suite and by VS Code)
 | `Invoke-DelphiCodesign` | Codesign step (sign or verify binaries via Azure Trusted Signing) |
 | `Invoke-DelphiIncVer` | IncVer step (increment version numbers in RC, DProj, or text files) |
 | `Invoke-DelphiRun` | Run step (execute a command and check exit code) |
+| `Invoke-DelphiTest` | Test step (run a DUnitX suite, parse its XML, publish a badge and a Markdown report) |
 | `Get-DelphiCiConfig` | Inspect resolved configuration |
 
 Full parameter reference and examples for each command are in `docs/`.
+`Invoke-DelphiTest`'s reference is the **Test action (DUnitX)** section above.
 
 ---
 

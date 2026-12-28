@@ -1,7 +1,7 @@
 # Invoke-DelphiCi
 
 Primary orchestration command. Loads configuration, then runs the pipeline
-of actions (Clean, Build, Run, Coverage, CallGraph, Copy, Compress, and
+of actions (Clean, Build, Run, Test, Coverage, CallGraph, Copy, Compress, and
 other action types) in order. Each action can have multiple jobs. Always
 returns a structured result object.
 
@@ -42,6 +42,19 @@ Invoke-DelphiCi
     [-Execute <String>]
     [-RunArguments <String[]>]
     [-RunTimeoutSeconds <Int>]
+    [-TestExecute <String>]
+    [-TestResultsFile <String>]
+    [-TestArguments <String>]
+    [-TestTimeoutSeconds <Int>]
+    [-TestBadge <String>]
+    [-TestBadgeLabel <String>]
+    [-TestReadme <String>]
+    [-TestSummary <String>]
+    [-TestSummaryLevel <String>]
+    [-TestSummaryTitle <String>]
+    [-TestIncludeTimes]
+    [-TestFailOnIgnored]
+    [-TestAllowFailure]
     [<CommonParameters>]
 ```
 
@@ -64,12 +77,13 @@ When no jobs are defined for an action:
 - **Clean** creates a default job from the action defaults + root.
 - **Build** throws an error (a project file is required).
 - **Run** throws an error (an execute target is required).
+- **Test** throws an error (an execute target is required).
 - **Coverage** throws an error (an executable/map file or dproj is required).
 - **CallGraph** throws an error (a path or project file is required).
 
 When no config file is supplied, CLI shorthand can generate jobs:
-`-ProjectFile` creates a single build job and `-Execute` creates a single
-run job. `-CallGraphPath` or `-CallGraphProjectFile` creates a single
+`-ProjectFile` creates a single build job, `-Execute` creates a single
+run job, and `-TestExecute` creates a single test job. `-CallGraphPath` or `-CallGraphProjectFile` creates a single
 CallGraph job when `-Steps CallGraph` is used.
 CallGraph jobs use deterministic radCallGraph output by default; set
 `-CallGraphDeterministic $false` or `"deterministic": false` to keep
@@ -147,7 +161,7 @@ Root directory used as the resolved absolute working directory and as the defaul
 ### -Steps
 
 Action types to include in the pipeline. Valid values: `Clean`, `Build`,
-`Run`, `IncVer`, `Copy`, `Compress`, `Coverage`, and `CallGraph`. Default:
+`Run`, `Test`, `IncVer`, `Copy`, `Compress`, `Coverage`, and `CallGraph`. Default:
 `Clean, Build`. Used when no config file is supplied.
 
 ### -ProjectFile
@@ -182,6 +196,23 @@ CLI shorthand: creates a single run job with this command path.
 
 Run defaults. Apply to all run jobs through the merge chain.
 See `Invoke-DelphiRun` for descriptions.
+
+### -TestExecute
+
+CLI shorthand: creates a single test job with this DUnitX test executable.
+
+### -TestResultsFile, -TestArguments, -TestTimeoutSeconds, -TestBadge, -TestBadgeLabel, -TestReadme, -TestSummary, -TestSummaryLevel, -TestSummaryTitle, -TestIncludeTimes, -TestFailOnIgnored, -TestAllowFailure
+
+Test defaults. Apply to all test jobs through the merge chain. The full table
+is the **Test action (DUnitX)** section of `README.md`.
+
+Two of these differ from their look-alikes elsewhere on this command.
+`-TestArguments` is a single raw command line (`'--hidebanner --consolemode:Quiet'`),
+not an array like `-RunArguments`. `-TestSummaryLevel` takes
+`compact|summary|detailed`, which is the bundled tool's vocabulary and NOT the
+`detailed|summary|quiet` set used by `-CleanOutputLevel` and
+`-FormatOutputLevel`; a value from the wrong set is rejected during config
+resolution.
 
 ---
 
@@ -231,6 +262,14 @@ Invoke-DelphiCi -ConfigFile .\delphi-ci.json
 
 ```powershell
 Invoke-DelphiCi -Steps Build,Run -ProjectFile .\test\MyApp.Tests.dproj -Execute .\test\Win32\Debug\MyApp.Tests.exe
+```
+
+### Build and report a DUnitX suite
+
+```powershell
+Invoke-DelphiCi -Steps Build,Test -ProjectFile .\test\MyApp.Tests.dproj `
+    -TestExecute .\test\Win32\Debug\MyApp.Tests.exe `
+    -TestBadge .\docs\tests.svg -TestSummary .\docs\test-summary.md
 ```
 
 ### Version info

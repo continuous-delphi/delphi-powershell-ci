@@ -3,6 +3,27 @@
 All notable changes to this project will be documented in this file.
 
 ---
+## [0.4.34]
+- New **Test** pipeline action and `Invoke-DelphiTest` command for DUnitX test
+  executables, bundling `delphi-test` v0.1.5 as the tenth bundled tool. It runs
+  the suite, parses the XML (NUnit 2, NUnit 3 or JUnit), and publishes a badge,
+  an in-place README badge rewrite, and a Markdown report at three detail levels.
+- `Test` differs from `Run` in what it checks: Run reads an exit code, Test reads
+  the results. A DUnitX exe that rejects its command line, or that was built
+  without the `CI` define, exits **0** having run nothing -- indistinguishable
+  from a clean pass by exit code alone. The step also fails when no readable
+  result file came back, so a run that produced no evidence is never green.
+- Config: a `test` defaults section, `testConfig`/`testJob`/`testAction` in the
+  JSON schema, and a Test entry in `examples/delphi-ci.json`. `tools/delphi-ci.ps1`
+  gains the `-Test*` shorthands. `arguments` is a raw command-line string, not an
+  array -- under `pwsh -File` an array element starting with `-` binds as a
+  parameter name, and a binding failure exits 0.
+- 51 new tests, including an integration pair that builds the example DUnitX
+  project with `-Defines CI` and lets the real executable answer: one run passes
+  and writes a badge and report, the other passes an option DUnitX rejects by
+  name and must fail the step and repoint the badge.
+
+---
 ## [0.4.33]
 - The PSScriptAnalyzer lint gate now actually lints. `PSScriptAnalyzer.Tests.ps1`
   asserted on a `$script:violations` variable nothing in the suite ever assigned,

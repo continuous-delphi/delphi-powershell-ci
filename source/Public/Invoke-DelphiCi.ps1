@@ -164,6 +164,48 @@ function Invoke-DelphiCi {
         [Parameter(ParameterSetName = 'Run')]
         [bool]$CompressChecksum,
 
+        # --- Test defaults (CLI shorthand for single-job use) ---
+
+        [Parameter(ParameterSetName = 'Run')]
+        [string]$TestExecute,
+
+        [Parameter(ParameterSetName = 'Run')]
+        [string]$TestResultsFile,
+
+        [Parameter(ParameterSetName = 'Run')]
+        [string]$TestArguments,
+
+        [Parameter(ParameterSetName = 'Run')]
+        [int]$TestTimeoutSeconds,
+
+        [Parameter(ParameterSetName = 'Run')]
+        [string]$TestBadge,
+
+        [Parameter(ParameterSetName = 'Run')]
+        [string]$TestBadgeLabel,
+
+        [Parameter(ParameterSetName = 'Run')]
+        [string]$TestReadme,
+
+        [Parameter(ParameterSetName = 'Run')]
+        [string]$TestSummary,
+
+        [Parameter(ParameterSetName = 'Run')]
+        [ValidateSet('compact', 'summary', 'detailed')]
+        [string]$TestSummaryLevel,
+
+        [Parameter(ParameterSetName = 'Run')]
+        [string]$TestSummaryTitle,
+
+        [Parameter(ParameterSetName = 'Run')]
+        [switch]$TestIncludeTimes,
+
+        [Parameter(ParameterSetName = 'Run')]
+        [switch]$TestFailOnIgnored,
+
+        [Parameter(ParameterSetName = 'Run')]
+        [switch]$TestAllowFailure,
+
         # --- Coverage defaults (CLI shorthand for single-job use) ---
 
         [Parameter(ParameterSetName = 'Run')]
@@ -396,6 +438,19 @@ function Invoke-DelphiCi {
     if ($PSBoundParameters.ContainsKey('CompressDestination'))           { $overrides['CompressDestination']          = $CompressDestination }
     if ($PSBoundParameters.ContainsKey('CompressOverwrite'))             { $overrides['CompressOverwrite']            = $CompressOverwrite }
     if ($PSBoundParameters.ContainsKey('CompressChecksum'))              { $overrides['CompressChecksum']             = $CompressChecksum }
+    if ($PSBoundParameters.ContainsKey('TestExecute'))                   { $overrides['TestExecute']                  = $TestExecute }
+    if ($PSBoundParameters.ContainsKey('TestResultsFile'))               { $overrides['TestResultsFile']              = $TestResultsFile }
+    if ($PSBoundParameters.ContainsKey('TestArguments'))                 { $overrides['TestArguments']                = $TestArguments }
+    if ($PSBoundParameters.ContainsKey('TestTimeoutSeconds'))            { $overrides['TestTimeoutSeconds']           = $TestTimeoutSeconds }
+    if ($PSBoundParameters.ContainsKey('TestBadge'))                     { $overrides['TestBadge']                    = $TestBadge }
+    if ($PSBoundParameters.ContainsKey('TestBadgeLabel'))                { $overrides['TestBadgeLabel']               = $TestBadgeLabel }
+    if ($PSBoundParameters.ContainsKey('TestReadme'))                    { $overrides['TestReadme']                   = $TestReadme }
+    if ($PSBoundParameters.ContainsKey('TestSummary'))                   { $overrides['TestSummary']                  = $TestSummary }
+    if ($PSBoundParameters.ContainsKey('TestSummaryLevel'))              { $overrides['TestSummaryLevel']             = $TestSummaryLevel }
+    if ($PSBoundParameters.ContainsKey('TestSummaryTitle'))              { $overrides['TestSummaryTitle']             = $TestSummaryTitle }
+    if ($PSBoundParameters.ContainsKey('TestIncludeTimes'))              { $overrides['TestIncludeTimes']             = [bool]$TestIncludeTimes }
+    if ($PSBoundParameters.ContainsKey('TestFailOnIgnored'))             { $overrides['TestFailOnIgnored']            = [bool]$TestFailOnIgnored }
+    if ($PSBoundParameters.ContainsKey('TestAllowFailure'))              { $overrides['TestAllowFailure']             = [bool]$TestAllowFailure }
     if ($PSBoundParameters.ContainsKey('CoverageExecute'))               { $overrides['CoverageExecute']              = $CoverageExecute }
     if ($PSBoundParameters.ContainsKey('CoverageMapFile'))               { $overrides['CoverageMapFile']              = $CoverageMapFile }
     if ($PSBoundParameters.ContainsKey('CoverageDproj'))                 { $overrides['CoverageDproj']                = $CoverageDproj }
@@ -851,6 +906,55 @@ function Invoke-DelphiCi {
                         }
 
                         $result = Invoke-DelphiCoverage @covParams
+
+                        $stepResults.Add($result)
+                        if (-not $result.Success) {
+                            $overallSuccess = $false
+                            break pipeline
+                        }
+                    }
+                }
+
+                'test' {
+                    $jobs = $entry.Jobs
+                    if ($jobs.Count -eq 0) {
+                        throw 'No test jobs defined. Use -TestExecute or define test jobs in the config file.'
+                    }
+
+                    foreach ($job in $jobs) {
+                        if ([string]::IsNullOrWhiteSpace($job['execute'])) {
+                            throw "Test job '$($job['name'])' has no execute target."
+                        }
+
+                        if (-not [string]::IsNullOrWhiteSpace($job['name'])) {
+                            Write-DelphiCiMessage -Level 'INFO' -Message "Test job: $($job['name'])"
+                        }
+
+                        # Every path in a job is relative to the config file's
+                        # root, as it is for every other action.
+                        $testPaths = @{}
+                        foreach ($key in 'execute', 'resultsFile', 'badge', 'readme', 'summary') {
+                            $value = $job[$key]
+                            if (-not [string]::IsNullOrEmpty($value) -and -not [System.IO.Path]::IsPathRooted($value)) {
+                                $value = Join-Path $config.Root $value
+                            }
+                            $testPaths[$key] = $value
+                        }
+
+                        $result = Invoke-DelphiTest `
+                            -Execute            $testPaths['execute'] `
+                            -TestResultsFile    $testPaths['resultsFile'] `
+                            -TestArguments      $job['arguments'] `
+                            -TestTimeoutSeconds $job['timeoutSeconds'] `
+                            -TestBadge          $testPaths['badge'] `
+                            -TestBadgeLabel     $job['badgeLabel'] `
+                            -TestReadme         $testPaths['readme'] `
+                            -TestSummary        $testPaths['summary'] `
+                            -TestSummaryLevel   $job['summaryLevel'] `
+                            -TestSummaryTitle   $job['summaryTitle'] `
+                            -TestIncludeTimes   ([bool]$job['includeTimes']) `
+                            -TestFailOnIgnored  ([bool]$job['failOnIgnored']) `
+                            -TestAllowFailure   ([bool]$job['allowFailure'])
 
                         $stepResults.Add($result)
                         if (-not $result.Success) {

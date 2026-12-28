@@ -29,6 +29,15 @@
       "timeoutSeconds": 20,
       "arguments": ["--no-banner"]
     },
+    "test": {
+      "timeoutSeconds": 300,
+      "arguments": "--hidebanner",
+      "badgeLabel": "DUnitX",
+      "summaryLevel": "detailed",
+      "includeTimes": false,
+      "failOnIgnored": false,
+      "allowFailure": false
+    },
     "incver": {
       "target": "",
       "style": "",
@@ -172,6 +181,27 @@
           "execute": "tests/Win32/Debug/MyApp.Tests.exe",
           "timeoutSeconds": 60,
           "arguments": ["-l:Warning", "-cm:Quiet"]
+        }
+      ]
+    },
+    {
+      "action": "Test",
+      "timeoutSeconds": 600,
+      "arguments": "--hidebanner --consolemode:Quiet",
+      "summaryLevel": "detailed",
+      "jobs": [
+        {
+          "name": "DUnitX suite",
+          "execute": "tests/Win32/Debug/MyApp.Tests.exe",
+          "resultsFile": "dist/test-results.xml",
+          "badge": "docs/tests.svg",
+          "badgeLabel": "DUnitX",
+          "readme": "README.md",
+          "summary": "docs/test-summary.md",
+          "summaryTitle": "MyApp Test Results",
+          "includeTimes": false,
+          "failOnIgnored": false,
+          "allowFailure": false
         }
       ]
     },

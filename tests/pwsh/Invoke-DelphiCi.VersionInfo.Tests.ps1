@@ -139,12 +139,17 @@ InModuleScope 'Delphi.PowerShell.CI' {
                 # The integration test below exercises the real path.
                 # Here we verify the function returns entries for all bundled tools.
                 $info = Get-BundledToolInfo
-                @($info).Count | Should -Be 9
+                @($info).Count | Should -Be 10
             }
 
             It 'includes delphi-format' {
                 $info = Get-BundledToolInfo
                 $info | Where-Object { $_.Name -eq 'delphi-format' } | Should -Not -BeNullOrEmpty
+            }
+
+            It 'includes delphi-test' {
+                $info = Get-BundledToolInfo
+                $info | Where-Object { $_.Name -eq 'delphi-test' } | Should -Not -BeNullOrEmpty
             }
 
             It 'uses the module-selected PowerShell executable for version API probes' {

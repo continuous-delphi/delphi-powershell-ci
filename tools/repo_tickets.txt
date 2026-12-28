@@ -1031,3 +1031,230 @@ Acceptance criteria:
 - [ ] Consider and decide on a discovered-test-count floor (implement or record
       why not).
 - [ ] `pwsh -File ./tests/run-tests.ps1` passes; CHANGELOG.md updated.
+---
+Title: Add a Test action for DUnitX test executables, bundling delphi-test
+Issue: #29
+Status: closed
+Labels: enhancement
+Body:
+Add a `Test` pipeline action that runs a DUnitX test executable and reports on
+the XML results it produces, by bundling the standalone `delphi-test` tool and
+exposing `Invoke-DelphiTest` as a public command.
+
+The standalone tool is written, tested and released as `delphi-test` v0.1.5 at
+https://github.com/continuous-delphi/delphi-test (`C:\code\delphi-test`), built
+from `delphi-powershell-template`. 257 Pester tests, PSScriptAnalyzer clean, CI
+green on both `ubuntu-latest` and `windows-latest`, and verified against real
+DUnitX output from `delphi-lexer`, `delphi-forms-parser` and `radNullableTypes`.
+This ticket covers the CI-module integration only: vendoring the script and
+wiring up the action.
+
+## Why not keep using Run
+
+`Run` is adequate for "start a process, check the exit code", and that is what
+every pipeline currently does for its test projects (see
+`C:\code\delphi-lexer\delphi-ci.json`, which runs the Win32 and Win64 test exes
+as two Run jobs). It is not adequate for tests, for reasons each measured rather
+than assumed:
+
+1. A DUnitX executable that **rejects its command line** prints a usage error
+   and exits **0** without running a single test -- the same failure mode
+   recorded for the bundled build tools in #26.
+2. A run that **crashes before the XML logger flushes** leaves the previous
+   run's `dunitx-results.xml` in place, so the next reader sees the last green
+   run.
+3. A suite whose fixtures were all filtered out **runs zero tests** and reports
+   zero failures, which is indistinguishable from a clean pass -- the same shape
+   as #25 and #27.
+4. A results file can be **truncated** mid-write and still parse, with a header
+   that looks entirely plausible.
+5. A DUnitX project built **without** the `CI` define calls `System.Readln`
+   under `--exitbehavior:Pause`. MEASURED: that does NOT hang `Run` today, since
+   `Invoke-TestRunner` lets the child inherit a non-interactive stdin that EOFs
+   at once. It DOES hang any parent that redirects stdin without closing it, so
+   the bundled tool closes it explicitly.
+
+`Run` also cannot produce the two artifacts that motivated this: a README badge
+and a Markdown summary report.
+
+## What the bundled tool does
+
+`delphi-test.ps1` deletes the previous results file, runs the executable with
+the child's stdin CLOSED (so the Readln prompt returns at once), and decides the
+outcome from the PARSED results rather than the exit code. Result-file presence
+and header reconciliation are the guards, as `Invoke-BuildPipeline` now does for
+builds (#26). A non-zero exit code with no recorded failure is itself an error.
+
+It reads all three formats DUnitX emits -- NUnit 2 (`<test-results>`, the
+default), NUnit 3 (`<test-run>`, opt-in since upstream 0b19b50 on 2026-12-11)
+and JUnit (`<testsuites>`) -- and reports which one it read.
+
+Its exit codes:
+
+| Code | Meaning |
+|------|---------|
+| 0 | Tests passed, or `-AllowFailure` was given |
+| 1 | Unexpected error |
+| 2 | Invalid arguments |
+| 3 | Test executable not found |
+| 4 | No usable results: missing, stale, unreadable, or incomplete, or a timeout |
+| 5 | One or more tests failed |
+| 6 | No tests were executed |
+| 7 | README badge not found, or found more than once |
+
+Artifacts: an SVG or Shields.io-endpoint badge (`-Badge`), an in-place README
+badge rewrite (`-Readme`), a Markdown report at three detail levels (`-Summary`
+with `-SummaryLevel compact|summary|detailed`), and a structured JSON result
+(`-OutputFile`) carrying `ok`, `status`, `mode`, `format`, `execute`,
+`resultsFile`, `exitCode`, `total`, `passed`, `failed`, `errors`, `ignored`,
+`executed`, `passRate`, `durationSeconds`, `elapsedSeconds`, `fixtureCount`,
+`badge`, `readme`, `summary`, `message`, `error`, and a `failures[]` array of
+`{ fixture, fixtureKey, name, result, message, stackTrace }`. Every key is
+always present, on every exit path -- the tool emits the document even for bad
+arguments, because the module reads it under StrictMode.
+
+Scope decision already taken: **one test executable per job**, matching the
+existing per-platform Run jobs. A badge and report are written per invocation;
+there is no cross-executable aggregation.
+
+## Public command: Invoke-DelphiTest
+
+Parameters follow the `<Action><Param>` convention used by Coverage and
+Codesign. `Execute` stays unprefixed, as it is on `Invoke-DelphiRun` and
+`Invoke-DelphiCoverage`:
+
+- `-Execute` -- test executable
+- `-TestResultsFile` -- XML results path; defaults to `dunitx-results.xml` beside the exe
+- `-TestArguments` -- forwarded to the test exe (see the binding note below)
+- `-TestTimeoutSeconds` -- default 300
+- `-TestBadge`, `-TestBadgeLabel` (default `DUnitX`), `-TestReadme`
+- `-TestSummary`, `-TestSummaryLevel`, `-TestSummaryTitle`, `-TestIncludeTimes`
+- `-TestFailOnIgnored`, `-TestAllowFailure`
+
+`-TestIncludeTimes` is off by default in the tool, deliberately: a report
+carrying measured durations differs between two identical runs, so a committed
+report diffs on every CI run. Default it off in the module too.
+
+### -TestArguments must not be forwarded as an array
+
+MEASURED against the real script: `Invoke-BundledTool` launches tools with
+`pwsh -File`, and under `-File` PowerShell reads an array element that starts
+with `-` as a parameter name. Both shapes fail:
+
+    -Arguments '-b','-cm:Quiet'   ->  "Missing an argument for parameter 'Arguments'"
+    -Arguments '-b' '-cm:Quiet'   ->  "parameter name 'b' is ambiguous... -Badge -BadgeLabel"
+
+and a binding failure exits **0**, so it reads as a pass (#26 again). The tool
+therefore takes `-Arguments` as a single raw command-line STRING, and also
+accepts it through the `DELPHI_TEST_ARGS` environment variable. The wrapper
+should set that variable, exactly as `Invoke-DelphiCoverage.ps1` already does
+with `DELPHI_COVERAGE_ARGS` for the same reason -- the comment there spells it
+out. Keep `-TestArguments` as `[string[]]` on the MODULE surface if that reads
+better for JSON config, but join it before it crosses the process boundary.
+
+## Pipeline action: Test
+
+```json
+{
+  "action": "Test",
+  "jobs": [
+    { "name": "Lexer Win32 Tests",
+      "execute": "test/Win32/Release/Delphi.Lexer.Tests.exe",
+      "arguments": "--hidebanner --consolemode:Quiet --loglevel:Warning",
+      "badge": "docs/tests-win32.svg",
+      "summary": "docs/test-summary-win32.md" },
+    { "name": "Lexer Win64 Tests",
+      "execute": "test/Win64/Release/Delphi.Lexer.Tests.exe",
+      "arguments": "--hidebanner --consolemode:Quiet --loglevel:Warning",
+      "badge": "docs/tests-win64.svg",
+      "summary": "docs/test-summary-win64.md" }
+  ]
+}
+```
+
+`Run` stays as it is. Test is additive; no existing pipeline changes behaviour.
+
+## Files to change
+
+| File | What to add |
+|------|-------------|
+| `source/bundled-tools/delphi-test.ps1` | Copy of the standalone script |
+| `source/Private/Get-BundledToolInfo.ps1` | `delphi-test.ps1` with `SupportsVersionApi = $true` |
+| `source/Private/Resolve-DelphiCiConfig.ps1` | `test` built-in defaults, `Assert-TestConfig`, its validation switch case, and the Test CLI-override layer |
+| `source/Public/Invoke-DelphiTest.ps1` | New wrapper, reading the result JSON back through a temp `-OutputFile` as `Invoke-DelphiCoverage` does |
+| `source/Public/Invoke-DelphiCi.ps1` | CLI params, `$overrides` collection, `'test'` dispatch case |
+| `source/Delphi.PowerShell.CI.psd1` | Export `Invoke-DelphiTest` (`ModuleVersion` is bumped by the pre-commit hook) |
+| `schemas/delphi-ci.schema.json` | `testConfig` in `$defs`, plus `testJob`/`testAction` and their `defaults`/`pipelineAction` references |
+| `README.md` | Document INLINE: bundled-tools table, step-command example, reference table, result shape |
+| `examples/delphi-ci.json` | A Test pipeline entry |
+| `tests/pwsh/Invoke-DelphiTest.Tests.ps1` | Wrapper tests |
+| `tests/pwsh/Invoke-DelphiCi.Tests.ps1` | Dispatch and integration tests |
+| `tests/pwsh/Invoke-DelphiCi.VersionInfo.Tests.ps1` | **Bump the hard-coded tool count 9 -> 10** and add an `includes delphi-test` case |
+| `tests/pwsh/Schema.Tests.ps1` | Schema/resolver drift cases for the new action |
+
+## Gotchas recorded from previous sessions
+
+- The bundled-tool count assertion in `Invoke-DelphiCi.VersionInfo.Tests.ps1`
+  is hard-coded. Adding a tool without bumping it breaks the suite
+  (`docs/session-memory.md`).
+- Do NOT create `docs/Invoke-DelphiTest.md`: the `.gitignore` catch-all `*.md`
+  makes a new doc file invisible to `git add -A`. Document inline in `README.md`
+  (`docs/session-memory.md`).
+- The module runs under `Set-StrictMode -Version Latest`, so the step result
+  object must always carry the full property set the caller dereferences,
+  including on the `-WhatIf` path where no tool runs. Every
+  `Mock Invoke-DelphiTest` in the test files is part of that contract (#23).
+- The tool will NOT take `execute` or `resultsFile` from its OWN config file
+  once an input is named on its command line, and it ignores an `-xml:` inside
+  `-Arguments` when nothing is being executed. Both rules exist because either
+  one let a non-CLI source redirect which results file was read, reporting a red
+  run as green. The wrapper always passes an explicit `-Execute`, so it is on
+  the right side of both -- but do not "helpfully" let a repo `delphi-test.json`
+  supply the input when the pipeline job did not.
+- A parameter forwarded to the bundled tool must be checked against THAT tool's
+  accepted set, not the module's. `-TestSummaryLevel` is
+  `compact|summary|detailed` while the tool's `-OutputLevel` is
+  `detailed|summary|quiet`. The two sets overlap on two words and mean different
+  things -- a value from the wrong set fails the child's parameter binding,
+  which exits 0 and looks like success (#26).
+- See `docs/session-memory.md` for the DUnitX XML traps the parser already
+  handles (`.Name` returning the `name` attribute, NUnit 2's `total` excluding
+  ignored tests while NUnit 3 and JUnit include them, the assembly time of day,
+  unusable per-test times, locale decimal separators, the NUnit 3 result
+  vocabulary and its Warning type, and the 5.1 XXE).
+- The tool must keep working under Windows PowerShell 5.1: it declares
+  `#requires -Version 5.1`. Hashtable input to `Measure-Object -Property` needs
+  PowerShell 6, and using it made the tool non-functional on 5.1 for every
+  NUnit 2 file while the pwsh-only Pester suite stayed green. If the wrapper
+  grows its own result arithmetic, check it on both hosts.
+
+## Acceptance criteria
+
+- [ ] `Invoke-DelphiTest` runs a DUnitX exe and returns a result carrying
+      StepName, Success, Duration, ExitCode, Tool, Message, Execute, Status,
+      Format, Total, Passed, Failed, Errors, Ignored, PassRate, Badge, Summary.
+- [ ] A `Test` action with multiple jobs runs each in order and breaks the
+      pipeline on the first failure, like the other actions.
+- [ ] A test exe that exits 0 without writing results FAILS the step, and the
+      message says the results were missing rather than reporting a pass.
+- [ ] A results file with zero test cases FAILS the step.
+- [ ] A results file whose header does not reconcile with its test-case nodes
+      FAILS the step.
+- [ ] Arguments containing values that start with `-` reach the test executable
+      intact through `pwsh -File`. Prove it with an argument the exe echoes or
+      rejects, not by inspecting the built string.
+- [ ] `-TestBadge`, `-TestReadme` and `-TestSummary` paths resolve relative to
+      the config file's `root`, as other per-job paths do.
+- [ ] No report is written when the results could not be trusted, and the badge
+      IS rewritten, so a stale green badge cannot survive.
+- [ ] `-TestAllowFailure` exits the step 0 on recorded failures but still marks
+      the step result as failing for the summary.
+- [ ] The bundled-tool count assertion is bumped and `-VersionInfo` reports
+      `delphi-test` with its version.
+- [ ] `Run` behaviour is unchanged; the existing example configs still resolve.
+- [ ] The vendored copy is byte-identical to a tagged `delphi-test` release, and
+      something records WHICH version was vendored, so the two cannot drift
+      silently. `-VersionInfo` already reports each bundled tool's version;
+      assert it matches the upstream tag rather than assuming.
+- [ ] `pwsh -File ./tests/run-tests.ps1` passes and the suite's total test count
+      rose by the number of tests added; README and CHANGELOG.md updated.

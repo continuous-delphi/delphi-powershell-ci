@@ -325,3 +325,206 @@ them name things:
 Points 2-5 are all in `PSScriptAnalyzer.Tests.ps1` now; the same reasoning
 produced the anti-vacuity assertion in `Schema.Tests.ps1`. See
 [[verify-a-new-test-fails-before-trusting-it-perturb-do-not-reason]].
+
+## Reading DUnitX result XML: .Name is a lie, and four other traps
+
+_Type: project. Recorded 2026-12-27, while building the standalone `delphi-test`
+tool for the planned Test action. Verified against
+`DUnitX.Loggers.XML.NUnit.pas`, `DUnitX.Loggers.XML.JUnit.pas` and two real
+result files (`delphi-lexer` 293 tests, `delphi-forms-parser` 321 tests)._
+
+DUnitX emits THREE XML formats: the NUnit 2 logger writes `<test-results>` (the
+default), the same logger constructed with `TDUnitXNUnitFormat.NUnit3` writes
+`<test-run>`, and the JUnit logger writes `<testsuites>`.
+`DUnitX.Loggers.XML.xUnit.pas` is a 36-line stub that writes nothing.
+
+> **Correction, 2026-12-27.** This entry originally said there were only two
+> formats and that no `<test-run>` emitter existed "anywhere in the source". That
+> was wrong, and the way it was wrong is the transferable part: it was verified
+> against `C:\code\DUnitX`, a clone pinned at **2026-09-11**, while upstream
+> commit `0b19b50` added opt-in NUnit 3 on **2026-12-11**. Checking a local
+> clone is not measurement unless you also check the clone's date against
+> upstream -- `gh api repos/VSoftTechnologies/DUnitX/commits/<sha>` answers it in
+> one call. The error then propagated into a README, a CHANGELOG, a ticket and
+> this file, stated with "MEASURED" emphasis, and `delphi-test` shipped a test
+> fixture asserting that a valid DUnitX format was foreign output.
+
+Whoever wires the Test action into this module will parse this again. Five
+things cost real time:
+
+1. **`$node.Name` returns the `name` ATTRIBUTE, not the tag name.** PowerShell's
+   adapted XML view surfaces attributes as properties, and they shadow the
+   node's own members. Every element in a DUnitX result file carries a `name`
+   attribute, so `$root.Name -ne 'test-results'` is true for a perfectly valid
+   file -- MEASURED, it returned
+   `C:\code\delphi-lexer\test\Win32\Debug\Delphi.Lexer.Tests.exe`. Use
+   `.LocalName` for tag names and `.GetAttribute('x')` for attributes; neither
+   can be shadowed.
+2. **`total` EXCLUDES ignored tests.** The logger writes
+   `TestCount - IgnoredCount` and repeats `IgnoredCount` in both `ignored` and
+   `not-run`. A node-count-vs-header cross-check therefore has to compare
+   against `total + ignored`, not `total`.
+3. **The assembly-level `<test-suite>` `time` attribute is a TIME OF DAY**
+   (`FormatDateTime('hh:nn:ss')`), e.g. `time="22:17:49"`. Only the nested
+   Namespace and Fixture suites carry durations in seconds.
+4. **Per-test times are useless for a total.** They are `Format('%.3f')`, so a
+   suite of sub-millisecond tests is a column of `0.000`. Summing the 293
+   test-case times gave **0.013s** against the **0.211s** the fixture nodes
+   recorded. Roll the duration up from the `<test-suite type="Fixture">` nodes
+   instead; that reproduced the namespace rollup to within 1ms.
+5. **The decimal separator is the machine's, not invariant.** `Format('%.3f')`
+   honours Delphi's FormatSettings, so a run outside en-US writes
+   `time="0,217"`. Parse invariant-first, then retry with `,` swapped for `.`.
+
+Also: a passing `<test-case>` with no categories is written SELF-CLOSING, a
+failing one gets `<failure><message><![CDATA[ ... ]]></message><stack-trace>`
+children, and an ignored one gets `<reason><message>` -- the CDATA is padded
+with a space either side, so trim it. The file starts with a UTF-8 BOM;
+`XmlDocument.Load` handles it, `[xml](Get-Content -Raw)` is the fragile route.
+
+**Why:** none of these fail loudly. Each one yields a plausible-looking number
+(a zero duration, a nine-hour duration, a count that is short by the ignored
+tests) rather than an error, which is the same shape as
+[[a-clean-lint-scan-result-and-a-scan-that-ran-nothing-look-identical]].
+
+The other two formats invert some of these, so a parser cannot share one code
+path blindly.
+
+**NUnit 3** (`<test-run>`) uses a different result vocabulary --
+`Passed`/`Failed`/`Warning`/`Skipped` rather than
+`Success`/`Failure`/`Error`/`Ignored` -- puts durations on a `duration`
+attribute rather than `time`, carries a real duration on the root, counts
+skipped tests INSIDE `total`, and adds a `Warning` result with no NUnit 2
+equivalent. DUnitX's own `NUnit3SuiteResult` treats a warning as not-passed, so
+it must not be allowed to count as a pass. The owning class is on the
+`<test-case>` as `classname`, which is more reliable than walking up the tree.
+
+**JUnit** inverts two as well: its root `tests` attribute INCLUDES the ignored
+tests (it writes `RunResults.TestCount` directly, where the NUnit 2 logger
+subtracts `IgnoredCount`), and its root `time` IS a real duration. Its
+`<testsuite name>` is the NAMESPACE (`FullName` minus the fixture name) while
+the class is on `testcase/@classname`, so grouping by suite name collapses every
+fixture into one row. And `<failure>` repeats its message in the CDATA whereas
+`<error>` puts the message on the attribute and the STACK TRACE in the CDATA;
+`<skipped/>` is empty, so JUnit carries no ignore reason at all.
+
+**How to apply:** `C:\code\delphi-test` already encodes all of this, with
+fixtures in `tests/pwsh/fixtures/` that reproduce each quirk (BOM, comma
+decimals, a header that outruns its nodes, an empty suite, the JUnit variant,
+and a foreign `<test-run>` root). Copy the parser rather than rewriting it, and
+keep the fixtures as the contract.
+
+Two more traps in the same family, both measured:
+
+- **XXE under Windows PowerShell 5.1.** A bare `$doc.Load($path)` on a results
+  file carrying `<!ENTITY leak SYSTEM "file:///...">` referenced from ELEMENT
+  TEXT loaded the document and put the referenced file's CONTENTS in the parsed
+  value under `powershell.exe` -- .NET Framework supplies a resolver by default.
+  PowerShell 7 resolved it to empty. Load through an `XmlReaderSettings` with
+  `DtdProcessing = Prohibit` and `XmlResolver = $null`; `Prohibit` is the part
+  that actually throws. An entity in an ATTRIBUTE value is illegal XML and is
+  rejected either way, so testing that shape proves nothing.
+- **`-WhatIf` plus a JSON output mode.** `ShouldProcess` writes its "What if:"
+  line through the HOST, which in a redirected child process is the same handle
+  as stdout, so the emitted JSON arrives with a prose line stapled to the front.
+  Read `$WhatIfPreference` directly when a machine-readable mode is active.
+
+## A bundled tool cannot take a `[string[]]` of DUnitX-style arguments
+
+_Type: project. Recorded 2026-12-27, measured while merging the `delphi-test`
+draft. This repo already solved it once and the fix is easy to re-break._
+
+`Invoke-BundledTool.ps1:15` launches every bundled tool with `pwsh -File`. Under
+`-File`, PowerShell reads an argument that starts with `-` as a PARAMETER NAME,
+so an array parameter whose elements are tool flags cannot be passed at all.
+MEASURED against a `[string[]]$Arguments` parameter:
+
+    -Arguments '-b','-cm:Quiet'   ->  "Missing an argument for parameter 'Arguments'"
+    -Arguments '-b' '-cm:Quiet'   ->  "parameter name 'b' is ambiguous...
+                                       Possible matches include: -Badge -BadgeLabel"
+
+Both are binding failures, and a binding failure **exits 0** -- see
+[[a-child-ps1-whose-parameters-fail-to-bind-exits-0-so-the-parent-sees-success]].
+So the pipeline reads success, no tests ran, and nothing says so.
+
+**Why:** it is invisible in unit tests. A `[string[]]` parameter behaves
+perfectly when the script is dot-sourced or called with `&`; only the `-File`
+boundary breaks it, and that is exactly the boundary this module uses. A whole
+suite can be green while the documented invocation in the README does not work.
+
+**How to apply:** `Invoke-DelphiCoverage.ps1:77` already carries the answer and
+the reasoning -- *"Pass test arguments via environment variable to avoid
+PowerShell -File mode interpreting values like '-b' as parameter names"* -- for
+literally the same `-b`. Give the tool a single raw command-line `[string]`
+parameter plus an env-var fallback (`DELPHI_TEST_ARGS`, matching
+`DELPHI_COVERAGE_ARGS`), and have the caller join. A `"-Arguments:-b -cm:Quiet"`
+colon-joined token also binds correctly if a human needs to type it. Test it
+THROUGH `pwsh -File`, with a value that starts with `-`; an in-process test
+cannot fail.
+
+Related, and worth stating precisely because the obvious version of it is wrong:
+a DUnitX project built WITHOUT the `CI` define calls
+`System.Write('Done.. press <Enter> key to quit.'); System.Readln;` under
+`--exitbehavior:Pause`. MEASURED: this does NOT hang the current `Run` action --
+`Invoke-TestRunner` uses `Start-Process -NoNewWindow`, the child inherits the
+parent's stdin, and under a non-interactive `pwsh` that stdin returns EOF at
+once, so a stub doing `set /p` completed in 0.0s. The hazard appears as soon as
+a parent REDIRECTS stdin and then leaves the pipe open with no writer: the child
+blocks on a read that will never complete. So any tool that sets
+`RedirectStandardInput = $true` must also call `StandardInput.Close()` -- which
+is what `delphi-test` does, and removing just the `Close()` reproduces the hang
+on demand. Redirect-and-close is still the better choice than inheriting,
+because it does not depend on what the parent's stdin happens to be.
+
+---
+
+## A DUnitX exe built without the CI define exits 0 having written nothing
+
+**What:** `examples/ConsoleProjectGroup/Tests/ConsoleProject.Tests.dpr` -- and
+every project from that template, including `radNullableTypes` -- opens with:
+
+```pascal
+{$IFDEF CI}
+  {$UNDEF TESTINSIGHT}
+{$ENDIF}
+```
+
+Without `CI`, `TESTINSIGHT` stays defined, `main` is just
+`TestInsight.DUnitX.RunRegisteredTests`, and the NUnit XML logger is not even
+compiled in. MEASURED against the exe the IDE leaves in
+`test\Win32\Debug\`: it exits **0**, prints nothing, and writes no results
+file -- regardless of `-xml:`, quoted or not, absolute or relative.
+
+**Why:** that is byte-identical to "the test step is broken". Chasing it as an
+argument-quoting problem in the module burned real time. It is also precisely
+the failure the `Test` action exists to catch, and it does: the step reports
+`Results file not found: ... (test executable exit code 0)` and fails, where
+`Run` would have reported a green step for a suite that never ran.
+
+**How to apply:** before blaming the module, check the exe. Any integration
+test against a DUnitX suite must BUILD it with the define first --
+`Invoke-DelphiBuild -ProjectFile ... -Defines CI` -- and assert that build
+succeeded in its own named test, or a toolchain problem is indistinguishable
+from an argument-passing defect. `Invoke-DelphiCi.Tests.ps1`'s
+`Invoke-DelphiTest -- integration` block does both. Note `delphi-test` DELETES
+the previous results file before running, so a stale `dunitx-results.xml` from
+an older CI build does not survive a run of the TestInsight exe.
+
+## Should -Invoke -ParameterFilter runs after the call, not during it
+
+**What:** a filter that reads mutable state outside the arguments -- an
+environment variable, a temp file -- is evaluated when `Should -Invoke`
+executes, by which point the command under test has finished. For
+`Invoke-DelphiTest`, whose `finally` block clears `DELPHI_TEST_ARGS`, a filter
+of `$env:DELPHI_TEST_ARGS -eq '--hidebanner'` asserts on the CLEANUP and reports
+"called 0 times".
+
+**Why:** the failure message names the wrong thing entirely, so the obvious
+reading is that the mock was not hit. `Invoke-DelphiCallGraph.Tests.ps1` gets
+away with the same pattern only because that command never clears its variable.
+
+**How to apply:** capture into a `$script:` variable INSIDE the mock body and
+assert on that afterwards, seeded with a sentinel (`'<never called>'`) so a mock
+that never ran is distinguishable from one that saw an empty value. See
+[[a-mocks-script-block-cannot-see-a-test-helpers-parameters]] for the related
+scoping rule.

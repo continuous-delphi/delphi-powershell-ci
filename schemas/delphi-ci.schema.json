@@ -29,7 +29,8 @@
         "coverage": { "$ref": "#/$defs/coverageConfig" },
         "callgraph": { "$ref": "#/$defs/callgraphConfig" },
         "codesign": { "$ref": "#/$defs/codesignConfig" },
-        "format": { "$ref": "#/$defs/formatConfig" }
+        "format": { "$ref": "#/$defs/formatConfig" },
+        "test": { "$ref": "#/$defs/testConfig" }
       }
     },
     "pipeline": {
@@ -626,6 +627,25 @@
         }
       }
     },
+    "testConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "execute": { "type": "string", "description": "DUnitX test executable to run. Resolved relative to the action root." },
+        "resultsFile": { "type": "string", "description": "XML results path. Defaults to dunitx-results.xml beside the executable, which is DUnitX's own default." },
+        "arguments": { "type": "string", "description": "Raw command line forwarded to the test executable, e.g. \"--hidebanner --consolemode:Quiet\". A single string, not an array: under pwsh -File an array element starting with - binds as a parameter name." },
+        "timeoutSeconds": { "type": "integer", "minimum": 1, "maximum": 2147483, "default": 300, "description": "Maximum runtime before the test executable is killed." },
+        "badge": { "type": "string", "description": "Badge output path. .svg writes a self-contained badge, .json a Shields.io endpoint document." },
+        "badgeLabel": { "type": "string", "default": "DUnitX", "description": "Left-hand badge text, and the README image alt text that readme looks for." },
+        "readme": { "type": "string", "description": "Markdown file whose Shields.io badge should be repointed." },
+        "summary": { "type": "string", "description": "Markdown report output path." },
+        "summaryLevel": { "type": "string", "enum": ["compact", "summary", "detailed"], "default": "detailed", "description": "How much the Markdown report contains." },
+        "summaryTitle": { "type": "string", "description": "Heading for the Markdown report. Defaults to the executable name." },
+        "includeTimes": { "type": "boolean", "default": false, "description": "Include measured durations in the Markdown report. Off by default so a committed report does not differ between two identical runs." },
+        "failOnIgnored": { "type": "boolean", "default": false, "description": "Treat ignored tests as failures." },
+        "allowFailure": { "type": "boolean", "default": false, "description": "Report the step as successful even when tests failed, once the badge and report have been published." }
+      }
+    },
     "formatConfig": {
       "type": "object",
       "additionalProperties": false,
@@ -703,6 +723,26 @@
           "default": false,
           "description": "Audit formatting without modifying files. Fails the run when any file needs formatting."
         }
+      }
+    },
+    "testJob": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "description": "Human-readable job name." },
+        "execute": { "$ref": "#/$defs/testConfig/properties/execute" },
+        "resultsFile": { "$ref": "#/$defs/testConfig/properties/resultsFile" },
+        "arguments": { "$ref": "#/$defs/testConfig/properties/arguments" },
+        "timeoutSeconds": { "$ref": "#/$defs/testConfig/properties/timeoutSeconds" },
+        "badge": { "$ref": "#/$defs/testConfig/properties/badge" },
+        "badgeLabel": { "$ref": "#/$defs/testConfig/properties/badgeLabel" },
+        "readme": { "$ref": "#/$defs/testConfig/properties/readme" },
+        "summary": { "$ref": "#/$defs/testConfig/properties/summary" },
+        "summaryLevel": { "$ref": "#/$defs/testConfig/properties/summaryLevel" },
+        "summaryTitle": { "$ref": "#/$defs/testConfig/properties/summaryTitle" },
+        "includeTimes": { "$ref": "#/$defs/testConfig/properties/includeTimes" },
+        "failOnIgnored": { "$ref": "#/$defs/testConfig/properties/failOnIgnored" },
+        "allowFailure": { "$ref": "#/$defs/testConfig/properties/allowFailure" }
       }
     },
     "formatJob": {
@@ -902,7 +942,8 @@
         { "$ref": "#/$defs/coverageAction" },
         { "$ref": "#/$defs/callgraphAction" },
         { "$ref": "#/$defs/codesignAction" },
-        { "$ref": "#/$defs/formatAction" }
+        { "$ref": "#/$defs/formatAction" },
+        { "$ref": "#/$defs/testAction" }
       ]
     },
     "cleanAction": {
@@ -1084,6 +1125,28 @@
         "envFile": { "$ref": "#/$defs/codesignConfig/properties/envFile" },
         "files": { "$ref": "#/$defs/codesignConfig/properties/files" },
         "filePath": { "$ref": "#/$defs/codesignConfig/properties/filePath" }
+      }
+    },
+    "testAction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action"],
+      "properties": {
+        "action": { "type": "string", "enum": ["Test", "test"] },
+        "jobs": { "type": "array", "items": { "$ref": "#/$defs/testJob" } },
+        "execute": { "$ref": "#/$defs/testConfig/properties/execute" },
+        "resultsFile": { "$ref": "#/$defs/testConfig/properties/resultsFile" },
+        "arguments": { "$ref": "#/$defs/testConfig/properties/arguments" },
+        "timeoutSeconds": { "$ref": "#/$defs/testConfig/properties/timeoutSeconds" },
+        "badge": { "$ref": "#/$defs/testConfig/properties/badge" },
+        "badgeLabel": { "$ref": "#/$defs/testConfig/properties/badgeLabel" },
+        "readme": { "$ref": "#/$defs/testConfig/properties/readme" },
+        "summary": { "$ref": "#/$defs/testConfig/properties/summary" },
+        "summaryLevel": { "$ref": "#/$defs/testConfig/properties/summaryLevel" },
+        "summaryTitle": { "$ref": "#/$defs/testConfig/properties/summaryTitle" },
+        "includeTimes": { "$ref": "#/$defs/testConfig/properties/includeTimes" },
+        "failOnIgnored": { "$ref": "#/$defs/testConfig/properties/failOnIgnored" },
+        "allowFailure": { "$ref": "#/$defs/testConfig/properties/allowFailure" }
       }
     },
     "formatAction": {

@@ -102,6 +102,23 @@ function Resolve-DelphiCiConfig {
             metadataPath = ''
             envFile      = ''
         }
+        test = @{
+            resultsFile    = ''
+            arguments      = ''
+            timeoutSeconds = 300
+            badge          = ''
+            badgeLabel     = 'DUnitX'
+            readme         = ''
+            summary        = ''
+            summaryLevel   = 'detailed'
+            summaryTitle   = ''
+            # Off by default, matching the tool: a report carrying measured
+            # durations differs between two identical runs, so a committed
+            # report would diff on every CI run.
+            includeTimes   = $false
+            failOnIgnored  = $false
+            allowFailure   = $false
+        }
         format = @{
             engine                  = 'formatter'
             enginePath              = ''
@@ -323,6 +340,36 @@ function Resolve-DelphiCiConfig {
         $effectiveDefaults['coverage'] = Merge-ActionConfig -Base $effectiveDefaults['coverage'] -Layer $coverageCliLayer
     }
 
+    # Test CLI overrides
+    $testCliLayer = @{}
+    if ($Overrides.ContainsKey('TestResultsFile') -and
+        -not [string]::IsNullOrWhiteSpace($Overrides['TestResultsFile']))      { $testCliLayer['resultsFile']    = $Overrides['TestResultsFile'] }
+    if ($Overrides.ContainsKey('TestArguments') -and
+        -not [string]::IsNullOrWhiteSpace($Overrides['TestArguments']))        { $testCliLayer['arguments']      = $Overrides['TestArguments'] }
+    if ($Overrides.ContainsKey('TestTimeoutSeconds') -and
+        $null -ne $Overrides['TestTimeoutSeconds'])                            { $testCliLayer['timeoutSeconds'] = [int]$Overrides['TestTimeoutSeconds'] }
+    if ($Overrides.ContainsKey('TestBadge') -and
+        -not [string]::IsNullOrWhiteSpace($Overrides['TestBadge']))            { $testCliLayer['badge']          = $Overrides['TestBadge'] }
+    if ($Overrides.ContainsKey('TestBadgeLabel') -and
+        -not [string]::IsNullOrWhiteSpace($Overrides['TestBadgeLabel']))       { $testCliLayer['badgeLabel']     = $Overrides['TestBadgeLabel'] }
+    if ($Overrides.ContainsKey('TestReadme') -and
+        -not [string]::IsNullOrWhiteSpace($Overrides['TestReadme']))           { $testCliLayer['readme']         = $Overrides['TestReadme'] }
+    if ($Overrides.ContainsKey('TestSummary') -and
+        -not [string]::IsNullOrWhiteSpace($Overrides['TestSummary']))          { $testCliLayer['summary']        = $Overrides['TestSummary'] }
+    if ($Overrides.ContainsKey('TestSummaryLevel') -and
+        -not [string]::IsNullOrWhiteSpace($Overrides['TestSummaryLevel']))     { $testCliLayer['summaryLevel']   = $Overrides['TestSummaryLevel'] }
+    if ($Overrides.ContainsKey('TestSummaryTitle') -and
+        -not [string]::IsNullOrWhiteSpace($Overrides['TestSummaryTitle']))     { $testCliLayer['summaryTitle']   = $Overrides['TestSummaryTitle'] }
+    if ($Overrides.ContainsKey('TestIncludeTimes') -and
+        $null -ne $Overrides['TestIncludeTimes'])                              { $testCliLayer['includeTimes']   = [bool]$Overrides['TestIncludeTimes'] }
+    if ($Overrides.ContainsKey('TestFailOnIgnored') -and
+        $null -ne $Overrides['TestFailOnIgnored'])                             { $testCliLayer['failOnIgnored']  = [bool]$Overrides['TestFailOnIgnored'] }
+    if ($Overrides.ContainsKey('TestAllowFailure') -and
+        $null -ne $Overrides['TestAllowFailure'])                              { $testCliLayer['allowFailure']   = [bool]$Overrides['TestAllowFailure'] }
+    if ($testCliLayer.Count -gt 0) {
+        $effectiveDefaults['test'] = Merge-ActionConfig -Base $effectiveDefaults['test'] -Layer $testCliLayer
+    }
+
     # CallGraph CLI overrides
     $callGraphCliLayer = @{}
     if ($Overrides.ContainsKey('CallGraphPath') -and
@@ -465,6 +512,7 @@ function Resolve-DelphiCiConfig {
             'callgraph' { Assert-CallGraphConfig $actionDefaults }
             'codesign'  { Assert-CodesignConfig  $actionDefaults }
             'format'    { Assert-FormatConfig    $actionDefaults }
+            'test'      { Assert-TestConfig      $actionDefaults }
         }
 
         # Resolve jobs
@@ -657,6 +705,12 @@ function Build-CliPipeline {
                 }
                 $entry['jobs'] = @([PSCustomObject]$coverageJob)
             }
+        }
+
+        # If CLI provides a test executable, inject it as a single test job
+        if ($stepName -eq 'Test' -and $Overrides.ContainsKey('TestExecute') -and
+            -not [string]::IsNullOrWhiteSpace($Overrides['TestExecute'])) {
+            $entry['jobs'] = @([PSCustomObject]@{ execute = $Overrides['TestExecute'] })
         }
 
         # If CLI provides call graph path or project file, inject as a single callgraph job
@@ -881,6 +935,48 @@ function Assert-CodesignConfig {
     }
     if ($Config.ContainsKey('engine') -and $Config['engine'] -notin $validEngines) {
         throw "Invalid codesign engine '$($Config['engine'])'. Valid values: $($validEngines -join ', ')"
+    }
+}
+
+function Assert-TestConfig {
+    <#
+    .SYNOPSIS
+        Validates enum-like fields in a resolved test configuration.
+
+    .DESCRIPTION
+        summaryLevel is checked against the BUNDLED TOOL's set, not the
+        module's own vocabulary. delphi-test.ps1 takes
+        -SummaryLevel compact|summary|detailed and -OutputLevel
+        detailed|summary|quiet; the two sets overlap on two words and mean
+        different things. A value from the wrong set fails the CHILD's
+        parameter binding, and a binding failure exits 0 -- which the parent
+        would read as a clean pass (#26).
+
+        badge extension is checked here too: the tool exits 2 on anything but
+        .svg or .json, and catching it during resolution names the job rather
+        than surfacing as an opaque child exit code mid-pipeline.
+    #>
+    param([hashtable]$Config)
+
+    $validSummaryLevels = @('compact', 'summary', 'detailed')
+    $validBadgeTypes    = @('.svg', '.json')
+
+    if ($Config.ContainsKey('summaryLevel') -and
+        -not [string]::IsNullOrWhiteSpace($Config['summaryLevel']) -and
+        $Config['summaryLevel'] -notin $validSummaryLevels) {
+        throw "Invalid test summaryLevel '$($Config['summaryLevel'])'. Valid values: $($validSummaryLevels -join ', ')"
+    }
+    if ($Config.ContainsKey('badge') -and -not [string]::IsNullOrWhiteSpace($Config['badge'])) {
+        $ext = [System.IO.Path]::GetExtension($Config['badge']).ToLowerInvariant()
+        if ($ext -notin $validBadgeTypes) {
+            throw "Invalid test badge '$($Config['badge'])'. The extension must be one of: $($validBadgeTypes -join ', ')"
+        }
+    }
+    if ($Config.ContainsKey('timeoutSeconds') -and $null -ne $Config['timeoutSeconds']) {
+        $seconds = [int]$Config['timeoutSeconds']
+        if ($seconds -lt 1 -or $seconds -gt 2147483) {
+            throw "Invalid test timeoutSeconds '$seconds'. Must be between 1 and 2147483."
+        }
     }
 }
 

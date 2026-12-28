@@ -10,7 +10,7 @@ All parameters are forwarded to Invoke-DelphiCi unchanged.
 
 Parameter surface (by design): this wrapper exposes shorthand parameters only for
 the common steps -- Clean, Build (including -ToolchainRootDir, -NoConfig and the
--BuildFailOnWarning / -BuildFailOnHint diagnostic gates), Run,
+-BuildFailOnWarning / -BuildFailOnHint diagnostic gates), Run, Test,
 and Format. The data-heavy actions -- IncVer, Copy, Compress, Coverage, CallGraph,
 and Codesign -- are intentionally NOT exposed as CLI shorthands here; drive them
 through a pipeline config with -ConfigFile .\delphi-ci.json. This keeps the
@@ -39,6 +39,9 @@ VersionInfo mode: the structured version object is written to the pipeline
 
 .EXAMPLE
 .\tools\delphi-ci.ps1 -Steps Format -FormatCheck $true -Root C:\MyRepo
+
+.EXAMPLE
+.\tools\delphi-ci.ps1 -Steps Test -TestExecute .\tests\Win32\Debug\MyApp.Tests.exe -TestBadge .\docs\tests.svg
 
 .EXAMPLE
 .\tools\delphi-ci.ps1 -VersionInfo
@@ -145,6 +148,50 @@ param(
 
     [Parameter(ParameterSetName = 'Run')]
     [int]$RunTimeoutSeconds,
+
+    [Parameter(ParameterSetName = 'Run')]
+    [string]$TestExecute,
+
+    [Parameter(ParameterSetName = 'Run')]
+    [string]$TestResultsFile,
+
+    # A raw command line for the test executable, not an array -- see the Test
+    # action section in README.md.
+    [Parameter(ParameterSetName = 'Run')]
+    [string]$TestArguments,
+
+    [Parameter(ParameterSetName = 'Run')]
+    [int]$TestTimeoutSeconds,
+
+    [Parameter(ParameterSetName = 'Run')]
+    [string]$TestBadge,
+
+    [Parameter(ParameterSetName = 'Run')]
+    [string]$TestBadgeLabel,
+
+    [Parameter(ParameterSetName = 'Run')]
+    [string]$TestReadme,
+
+    [Parameter(ParameterSetName = 'Run')]
+    [string]$TestSummary,
+
+    # The TOOL's vocabulary, which is not the detailed/summary/quiet set used by
+    # -CleanOutputLevel and -FormatOutputLevel.
+    [Parameter(ParameterSetName = 'Run')]
+    [ValidateSet('compact', 'summary', 'detailed')]
+    [string]$TestSummaryLevel,
+
+    [Parameter(ParameterSetName = 'Run')]
+    [string]$TestSummaryTitle,
+
+    [Parameter(ParameterSetName = 'Run')]
+    [switch]$TestIncludeTimes,
+
+    [Parameter(ParameterSetName = 'Run')]
+    [switch]$TestFailOnIgnored,
+
+    [Parameter(ParameterSetName = 'Run')]
+    [switch]$TestAllowFailure,
 
     [Parameter(ParameterSetName = 'Run')]
     [ValidateSet('formatter', 'radFormatter')]

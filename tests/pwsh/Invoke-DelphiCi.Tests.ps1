@@ -67,6 +67,26 @@ InModuleScope 'Delphi.PowerShell.CI' {
                         arguments      = @()
                     }
                 }
+                'test' {
+                    # Matches the resolver's built-in test defaults. Note
+                    # arguments is a STRING here and an array under 'run':
+                    # delphi-test takes a raw command line, because merging two
+                    # partial ones produces something neither layer asked for.
+                    @{
+                        resultsFile    = ''
+                        arguments      = ''
+                        timeoutSeconds = 300
+                        badge          = ''
+                        badgeLabel     = 'DUnitX'
+                        readme         = ''
+                        summary        = ''
+                        summaryLevel   = 'detailed'
+                        summaryTitle   = ''
+                        includeTimes   = $false
+                        failOnIgnored  = $false
+                        allowFailure   = $false
+                    }
+                }
                 'callgraph' {
                     @{
                         path              = @()
@@ -213,6 +233,66 @@ InModuleScope 'Delphi.PowerShell.CI' {
             Tool        = 'runner'
             Message     = if ($Success) { 'Run completed' } else { 'Exit code 1' }
             Execute     = 'C:\Fake\Tests\Win32\Debug\App.Tests.exe'
+        }
+    }
+
+    function script:New-TestJob {
+        param(
+            [string]$Name = 'DUnitX suite',
+            [string]$Execute = 'C:\Fake\Tests\Win32\Debug\App.Tests.exe',
+            [string]$ResultsFile = '',
+            [string]$Badge = '',
+            [string]$Readme = '',
+            [string]$Summary = '',
+            [string]$Arguments = ''
+        )
+        @{
+            name           = $Name
+            execute        = $Execute
+            resultsFile    = $ResultsFile
+            arguments      = $Arguments
+            timeoutSeconds = 300
+            badge          = $Badge
+            badgeLabel     = 'DUnitX'
+            readme         = $Readme
+            summary        = $Summary
+            summaryLevel   = 'detailed'
+            summaryTitle   = ''
+            includeTimes   = $false
+            failOnIgnored  = $false
+            allowFailure   = $false
+        }
+    }
+
+    function script:New-TestResult {
+        param([bool]$Success = $true)
+        # Keep this literal matching Invoke-DelphiTest's returned shape. The
+        # module runs under Set-StrictMode -Version Latest, so a fixture missing
+        # a real field throws from whichever call site reads it, in a test whose
+        # name mentions neither the field nor StrictMode.
+        [PSCustomObject]@{
+            StepName        = 'Test'
+            Success         = $Success
+            Duration        = [timespan]::Zero
+            ExitCode        = if ($Success) { 0 } else { 1 }
+            Tool            = 'delphi-test.ps1'
+            Message         = if ($Success) { '12 passed' } else { '2 failed' }
+            Execute         = 'C:\Fake\Tests\Win32\Debug\App.Tests.exe'
+            Status          = if ($Success) { 'passing' } else { 'failing' }
+            Format          = 'NUnit2'
+            Total           = 12
+            Passed          = if ($Success) { 12 } else { 10 }
+            Failed          = if ($Success) { 0 } else { 2 }
+            Errors          = 0
+            Ignored         = 0
+            Executed        = 12
+            PassRate        = if ($Success) { 100.0 } else { 83.33 }
+            DurationSeconds = 0.211
+            FixtureCount    = 3
+            Failures        = @()
+            Badge           = $null
+            Readme          = $null
+            Summary         = $null
         }
     }
 
@@ -448,6 +528,7 @@ InModuleScope 'Delphi.PowerShell.CI' {
             Mock Invoke-DelphiClean      { script:New-CleanResult }
             Mock Invoke-DelphiBuild      { script:New-BuildResult }
             Mock Invoke-DelphiRun        { script:New-RunResult }
+            Mock Invoke-DelphiTest       { script:New-TestResult }
             Mock Invoke-DelphiIncVer     { script:New-IncVerResult }
             Mock Invoke-DelphiCopy       { script:New-CopyResult }
             Mock Invoke-DelphiCompress   { script:New-CompressResult }
@@ -501,6 +582,31 @@ InModuleScope 'Delphi.PowerShell.CI' {
                 Should -Invoke Invoke-DelphiClean -Times 1
                 Should -Invoke Invoke-DelphiBuild -Times 1
                 Should -Invoke Invoke-DelphiRun   -Times 1
+            }
+
+            It 'runs Invoke-DelphiTest when pipeline contains Test' {
+                Mock Resolve-DelphiCiConfig {
+                    script:New-MockConfig -Pipeline @(
+                        script:New-PipelineEntry -Action 'Test' -Jobs @(script:New-TestJob)
+                    )
+                }
+                Invoke-DelphiCi
+                Should -Invoke Invoke-DelphiTest -Times 1
+            }
+
+            It 'does not confuse Test with Run' {
+                # Both actions take an `execute`, and Test was added years after
+                # Run. A dispatch case that fell through to Run would still look
+                # green: the executable runs, the step passes, and nothing is
+                # parsed, badged or reported.
+                Mock Resolve-DelphiCiConfig {
+                    script:New-MockConfig -Pipeline @(
+                        script:New-PipelineEntry -Action 'Test' -Jobs @(script:New-TestJob)
+                    )
+                }
+                Invoke-DelphiCi
+                Should -Invoke Invoke-DelphiTest -Times 1
+                Should -Invoke Invoke-DelphiRun  -Times 0
             }
 
             It 'runs Invoke-DelphiIncVer when pipeline contains IncVer' {
@@ -1038,6 +1144,182 @@ InModuleScope 'Delphi.PowerShell.CI' {
 
         }
 
+        Context 'test jobs' {
+
+            It 'runs multiple test jobs in sequence' {
+                Mock Resolve-DelphiCiConfig {
+                    script:New-MockConfig -Pipeline @(
+                        script:New-PipelineEntry -Action 'Test' -Jobs @(
+                            (script:New-TestJob -Name 'Win32' -Execute 'C:\Fake\Win32\App.Tests.exe'),
+                            (script:New-TestJob -Name 'Win64' -Execute 'C:\Fake\Win64\App.Tests.exe')
+                        )
+                    )
+                }
+                Invoke-DelphiCi
+                Should -Invoke Invoke-DelphiTest -Times 2
+                Should -Invoke Invoke-DelphiTest -ParameterFilter { $Execute -eq 'C:\Fake\Win32\App.Tests.exe' }
+                Should -Invoke Invoke-DelphiTest -ParameterFilter { $Execute -eq 'C:\Fake\Win64\App.Tests.exe' }
+            }
+
+            It 'resolves a relative execute path from the CI root' {
+                Mock Resolve-DelphiCiConfig {
+                    script:New-MockConfig -Pipeline @(
+                        script:New-PipelineEntry -Action 'Test' -Jobs @(
+                            script:New-TestJob -Execute 'Tests\Win32\App.Tests.exe'
+                        )
+                    )
+                }
+                Invoke-DelphiCi
+                Should -Invoke Invoke-DelphiTest -ParameterFilter {
+                    $Execute -eq 'C:\Fake\Tests\Win32\App.Tests.exe'
+                }
+            }
+
+            It 'resolves every relative output path from the CI root' {
+                # The badge, README and report are written where the CONFIG
+                # says, not where the test executable happens to live. Leaving
+                # one of them relative would resolve it against the caller's
+                # current directory, so a CI run would publish the badge
+                # somewhere nobody looks and still report success.
+                Mock Resolve-DelphiCiConfig {
+                    script:New-MockConfig -Pipeline @(
+                        script:New-PipelineEntry -Action 'Test' -Jobs @(
+                            script:New-TestJob `
+                                -ResultsFile 'dist\results.xml' `
+                                -Badge       'docs\tests.svg' `
+                                -Readme      'README.md' `
+                                -Summary     'docs\test-summary.md'
+                        )
+                    )
+                }
+                Invoke-DelphiCi
+                Should -Invoke Invoke-DelphiTest -ParameterFilter {
+                    $TestResultsFile -eq 'C:\Fake\dist\results.xml' -and
+                    $TestBadge       -eq 'C:\Fake\docs\tests.svg'   -and
+                    $TestReadme      -eq 'C:\Fake\README.md'        -and
+                    $TestSummary     -eq 'C:\Fake\docs\test-summary.md'
+                }
+            }
+
+            It 'leaves a rooted output path alone' {
+                Mock Resolve-DelphiCiConfig {
+                    script:New-MockConfig -Pipeline @(
+                        script:New-PipelineEntry -Action 'Test' -Jobs @(
+                            script:New-TestJob -Badge 'D:\artifacts\tests.svg'
+                        )
+                    )
+                }
+                Invoke-DelphiCi
+                Should -Invoke Invoke-DelphiTest -ParameterFilter { $TestBadge -eq 'D:\artifacts\tests.svg' }
+            }
+
+            It 'forwards an unset output path as empty rather than as the root' {
+                # Join-Path 'C:\Fake' '' yields 'C:\Fake\', which the tool would
+                # take as a badge path and reject. An absent path must stay
+                # absent all the way down.
+                Mock Resolve-DelphiCiConfig {
+                    script:New-MockConfig -Pipeline @(
+                        script:New-PipelineEntry -Action 'Test' -Jobs @(script:New-TestJob)
+                    )
+                }
+                Invoke-DelphiCi
+                Should -Invoke Invoke-DelphiTest -ParameterFilter {
+                    [string]::IsNullOrEmpty($TestBadge)   -and
+                    [string]::IsNullOrEmpty($TestReadme)  -and
+                    [string]::IsNullOrEmpty($TestSummary) -and
+                    [string]::IsNullOrEmpty($TestResultsFile)
+                }
+            }
+
+            It 'forwards the test job fields to Invoke-DelphiTest' {
+                $job = script:New-TestJob -Arguments '--hidebanner --consolemode:Quiet'
+                $job['timeoutSeconds'] = 600
+                $job['summaryLevel']   = 'compact'
+                $job['summaryTitle']   = 'MyApp'
+                $job['badgeLabel']     = 'tests'
+                $job['includeTimes']   = $true
+                $job['failOnIgnored']  = $true
+                $job['allowFailure']   = $true
+                Mock Resolve-DelphiCiConfig {
+                    script:New-MockConfig -Pipeline @(
+                        script:New-PipelineEntry -Action 'Test' -Jobs @($job)
+                    )
+                }
+                Invoke-DelphiCi
+                Should -Invoke Invoke-DelphiTest -ParameterFilter {
+                    $TestArguments      -eq '--hidebanner --consolemode:Quiet' -and
+                    $TestTimeoutSeconds -eq 600       -and
+                    $TestSummaryLevel   -eq 'compact' -and
+                    $TestSummaryTitle   -eq 'MyApp'   -and
+                    $TestBadgeLabel     -eq 'tests'   -and
+                    $TestIncludeTimes   -eq $true     -and
+                    $TestFailOnIgnored  -eq $true     -and
+                    $TestAllowFailure   -eq $true
+                }
+            }
+
+            # Invoke-DelphiCi catches a dispatch throw and turns it into
+            # Success=$false plus an ERROR message, so these assert the REPORTED
+            # outcome. Asserting Should -Throw would fail here for the wrong
+            # reason -- and asserting only Success would pass even if the
+            # pipeline had silently skipped the action.
+
+            It 'fails without running the tool when a Test entry has no jobs' {
+                Mock Resolve-DelphiCiConfig {
+                    script:New-MockConfig -Pipeline @(
+                        script:New-PipelineEntry -Action 'Test'
+                    )
+                }
+                (Invoke-DelphiCi).Success | Should -Be $false
+                Should -Invoke Invoke-DelphiTest -Times 0
+                Should -Invoke Write-DelphiCiMessage -ParameterFilter {
+                    $Level -eq 'ERROR' -and $Message -like '*No test jobs defined*'
+                }
+            }
+
+            It 'fails without running the tool when a Test job has no execute target' {
+                Mock Resolve-DelphiCiConfig {
+                    script:New-MockConfig -Pipeline @(
+                        script:New-PipelineEntry -Action 'Test' -Jobs @(script:New-TestJob -Execute '')
+                    )
+                }
+                (Invoke-DelphiCi).Success | Should -Be $false
+                Should -Invoke Invoke-DelphiTest -Times 0
+                Should -Invoke Write-DelphiCiMessage -ParameterFilter {
+                    # Named for the TEST action: Run's guard throws the same
+                    # sentence, so an unqualified match would pass if the job
+                    # had been dispatched to the wrong case.
+                    $Level -eq 'ERROR' -and $Message -like "*Test job*has no execute target*"
+                }
+            }
+
+            It 'halts the pipeline when a test job fails' {
+                Mock Resolve-DelphiCiConfig {
+                    script:New-MockConfig -Pipeline @(
+                        (script:New-PipelineEntry -Action 'Test' -Jobs @(script:New-TestJob)),
+                        (script:New-PipelineEntry -Action 'Copy' -Jobs @(script:New-CopyJob))
+                    )
+                }
+                Mock Invoke-DelphiTest { script:New-TestResult -Success $false }
+                $result = Invoke-DelphiCi
+                $result.Success | Should -Be $false
+                Should -Invoke Invoke-DelphiCopy -Times 0
+            }
+
+            It 'records the test step in the result with its counts' {
+                Mock Resolve-DelphiCiConfig {
+                    script:New-MockConfig -Pipeline @(
+                        script:New-PipelineEntry -Action 'Test' -Jobs @(script:New-TestJob)
+                    )
+                }
+                $step = @((Invoke-DelphiCi).Steps | Where-Object { $_.StepName -eq 'Test' })[0]
+                $step.Success  | Should -Be $true
+                $step.Passed   | Should -Be 12
+                $step.PassRate | Should -Be 100.0
+            }
+
+        }
+
         Context 'parameter forwarding' {
 
             It 'passes build job fields to Invoke-DelphiBuild' {
@@ -1117,6 +1399,94 @@ InModuleScope 'Delphi.PowerShell.CI' {
             $result.Steps[1].StepName | Should -Be 'Build'
             $result.Steps[0].Success  | Should -Be $true
             $result.Steps[1].Success  | Should -Be $true
+        }
+
+    }
+
+    # -------------------------------------------------------------------------
+    # THE TEST STEP, AGAINST A REAL DUNITX EXECUTABLE.
+    #
+    # Every assertion about argument passing elsewhere in this suite inspects the
+    # string the wrapper BUILT. That is not the same claim: `pwsh -File` reads an
+    # argument beginning with '-' as a parameter name, so a string that looks
+    # right can still fail to bind -- and a binding failure exits 0, which reads
+    # as a clean pass. These two cases put a real DUnitX exe on the other end and
+    # let it answer, which is the only way to prove the arguments arrived.
+    # -------------------------------------------------------------------------
+
+    Describe 'Invoke-DelphiTest -- integration' {
+
+        BeforeAll {
+            # The example test project activates the TestInsight runner unless CI
+            # is defined, and the TestInsight path writes no XML and exits 0. Any
+            # Debug exe left in the tree by the IDE is therefore the wrong subject
+            # -- so it is rebuilt here with the define, into the project's own
+            # output directory.
+            $script:TestsDproj = [System.IO.Path]::GetFullPath(
+                (Join-Path $PSScriptRoot '..\..' 'examples\ConsoleProjectGroup\Tests\ConsoleProject.Tests.dproj')
+            )
+            $script:TestsExe = [System.IO.Path]::GetFullPath(
+                (Join-Path $PSScriptRoot '..\..' 'examples\ConsoleProjectGroup\Tests\Win32\Debug\ConsoleProject.Tests.exe')
+            )
+            $script:BuildResult = Invoke-DelphiBuild -ProjectFile $script:TestsDproj -Defines CI -BuildVerbosity minimal
+        }
+
+        It 'built the DUnitX test project these cases run against' {
+            # Anti-vacuity. Without this, a toolchain problem would surface as
+            # both cases below failing on "results file not found" -- which is
+            # also what a genuine argument-passing defect looks like.
+            $script:BuildResult.Success | Should -Be $true -Because 'the integration cases need a CI-defined test executable'
+            $script:TestsExe | Should -Exist
+        }
+
+        It 'runs the suite and reports parsed counts, a badge and a report' {
+            $results = Join-Path $TestDrive 'results.xml'
+            $badge   = Join-Path $TestDrive 'tests.svg'
+            $summary = Join-Path $TestDrive 'test-summary.md'
+
+            $result = Invoke-DelphiTest -Execute $script:TestsExe `
+                -TestResultsFile $results -TestArguments '--hidebanner --consolemode:Quiet' `
+                -TestBadge $badge -TestSummary $summary
+
+            $result.Success  | Should -Be $true
+            $result.ExitCode | Should -Be 0
+            $result.Status   | Should -Be 'passing'
+            $result.Format   | Should -Be 'NUnit2'
+            $result.Total    | Should -BeGreaterThan 0 -Because 'a suite that executed nothing must not report a pass'
+            $result.Passed   | Should -Be $result.Total
+            $results | Should -Exist
+            $badge   | Should -Exist
+            $summary | Should -Exist
+            (Get-Content -LiteralPath $summary -Raw) | Should -Match '(?m)^\*\*PASSED\*\* --'
+        }
+
+        It 'fails the step when the executable rejects an argument, and repoints the badge' {
+            # MEASURED: DUnitX answers '--consolemode:NotAMode' with "Error
+            # setting option : consolemode to NotAMode", prints its usage and
+            # exits 100 -- so the option reached the exe by name. The step must
+            # fail, and the badge must stop saying what the previous green run
+            # said, or a stale badge outlives the failure that invalidated it.
+            $badge = Join-Path $TestDrive 'stale.svg'
+
+            $good = Invoke-DelphiTest -Execute $script:TestsExe `
+                -TestResultsFile (Join-Path $TestDrive 'good.xml') `
+                -TestArguments '--hidebanner --consolemode:Quiet' -TestBadge $badge
+            $good.Success | Should -Be $true
+            # The badge MESSAGE is the count, not the status word: a green run
+            # reads 'N passed'. Asserting the word 'passing' would also have held
+            # for the error badge, which does not contain it either.
+            (Get-Content -LiteralPath $badge -Raw) | Should -Match '\d+ passed'
+
+            $bad = Invoke-DelphiTest -Execute $script:TestsExe `
+                -TestResultsFile (Join-Path $TestDrive 'bad.xml') `
+                -TestArguments '--consolemode:NotAMode' -TestBadge $badge -ErrorAction SilentlyContinue
+
+            $bad.Success | Should -Be $false
+            $bad.Status  | Should -Be 'error'
+            $bad.Total   | Should -Be 0
+            (Join-Path $TestDrive 'bad.xml') | Should -Not -Exist -Because 'the exe never ran a test, so there is nothing to have written'
+            (Get-Content -LiteralPath $badge -Raw) | Should -Match 'error'
+            (Get-Content -LiteralPath $badge -Raw) | Should -Not -Match '\d+ passed'
         }
 
     }
