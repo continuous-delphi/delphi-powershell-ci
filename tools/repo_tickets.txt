@@ -1258,3 +1258,82 @@ better for JSON config, but join it before it crosses the process boundary.
       assert it matches the upstream tag rather than assuming.
 - [ ] `pwsh -File ./tests/run-tests.ps1` passes and the suite's total test count
       rose by the number of tests added; README and CHANGELOG.md updated.
+
+---
+Title: -Toolchain <version> never resolves a toolchain: the -Locate call is rejected by the binder, and the rootDir is read from the wrong JSON property
+Issue: #30
+Labels: bug
+Body:
+Pinning a Delphi version with `-Toolchain` always fails. Measured end-to-end on a machine
+where VER370 IS installed and `-Toolchain Latest` builds the same project successfully:
+
+    Invoke-DelphiBuild -ProjectFile .\examples\ConsoleProjectGroup\Source\ConsoleProject.dproj ^
+                       -Toolchain VER370 -Platform Win32 -Configuration Debug
+
+    [STEP] Build (Win32|Debug) -- ...ConsoleProject.dproj
+    Write-Error: ... delphi-inspect.ps1 exited with code 1
+    [ERROR] Build failed (exit code 1)
+
+README documents this as a supported feature ("Pin the Delphi version ... Any other value
+is passed to `delphi-inspect` as a version name or compiler identifier (e.g. `VER370`,
+`Delphi 13 Florence`)"), so the documented path is dead for every value except `Latest`.
+The only working way to target a specific installation today is `-ToolchainRootDir`, which
+bypasses `delphi-inspect` entirely.
+
+There are TWO layered defects. Fixing either alone leaves the feature broken.
+
+1. The `-Locate` argument list is rejected by delphi-inspect's parameter binder.
+   `Invoke-DelphiBuild.ps1:134` and `Invoke-TestBuild.ps1:31` both build:
+
+       @('-Locate', '-Name', $Toolchain, '-Platform', $Platform, '-BuildSystem', $buildSystem)
+
+   `-Platform` and `-BuildSystem` are declared ONLY for delphi-inspect's `ListInstalled`
+   and `DetectLatest` parameter sets, not for `Locate`. Measured directly:
+
+       delphi-inspect.ps1 -Locate -Name Florence -Platform Win64 -BuildSystem MSBuild -Format json
+       -> exit 1: "Parameter set cannot be resolved using the specified named parameters."
+
+   `Invoke-BuildPipeline` reports that as `delphi-inspect.ps1 exited with code 1`, which is
+   accurate but gives no hint that the module built an impossible command line.
+
+2. Even with correct arguments, the rootDir is read from a property the locate envelope
+   does not have. `Invoke-BuildPipeline.ps1` reads `$parsed.result.installation.rootDir`,
+   which is the `detectLatest` / `listInstalled` shape. `locate` puts it one level up:
+
+       delphi-inspect.ps1 -Locate -Name Florence -Format json
+       {"ok":true,"command":"locate","tool":{...},
+        "result":{"verDefine":"VER370","productName":"Delphi 13 Florence",
+                  "rootDir":"C:\\Delphi\\RADStudio37\\"}}
+
+   Under `Set-StrictMode -Version Latest` the missing `installation` property THROWS, and
+   the throw lands in the `catch` that reports "Failed to parse delphi-inspect.ps1 output
+   as JSON" -- a misleading message for a response that parsed fine.
+
+Note `-Locate` does no readiness assessment at all: it returns the registry RootDir for a
+named version whether or not the requested platform/build system is usable there. So the
+pinned path cannot gate on readiness the way `-DetectLatest -Platform X -BuildSystem Y`
+does. If gating matters for a pinned version, `-ListInstalled -Platform X -BuildSystem Y
+-Readiness ready` filtered to the requested verDefine is the shape that both binds and
+reports readiness; `-Locate` is the shape that merely finds the directory. Decide which
+semantic `-Toolchain <version>` should have and say so in the README -- silently having
+no readiness gate on the pinned path while the default path has one is its own surprise.
+
+Found while refreshing the bundled `delphi-inspect` to v1.5.0; the defect predates that
+refresh and is not caused by it. No test covers the pinned path, which is why a suite of
+628 passing tests says nothing about it.
+
+Acceptance criteria:
+- [ ] `Invoke-DelphiBuild -ProjectFile <proj> -Toolchain VER370` builds against an
+      installed VER370, with no `-ToolchainRootDir`
+- [ ] The same works for a product-name value (`-Toolchain 'Delphi 13 Florence'`) and for
+      `Invoke-DelphiCi -Toolchain ...`, which is the documented surface
+- [ ] `Invoke-TestBuild` (the Test/Run build path) is fixed too -- it carries an identical
+      copy of the wrong argument list
+- [ ] The rootDir is read from whichever property the chosen inspect command actually
+      emits, asserted against real inspect JSON rather than a hand-written fixture
+- [ ] A pinned version that is NOT installed fails with a message naming the version,
+      distinct from "exited with code 1"
+- [ ] Whether the pinned path gates on readiness is decided, implemented and documented in
+      the README section that advertises the feature
+- [ ] A test covers the pinned path end to end, so it cannot silently rot again; it must
+      fail against the current code

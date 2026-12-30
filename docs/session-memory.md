@@ -528,3 +528,26 @@ assert on that afterwards, seeded with a sentinel (`'<never called>'`) so a mock
 that never ran is distinguishable from one that saw an empty value. See
 [[a-mocks-script-block-cannot-see-a-test-helpers-parameters]] for the related
 scoping rule.
+
+## delphi-inspect's -Locate takes neither -Platform nor -BuildSystem, and puts rootDir one level up
+
+**What:** `-Locate` is its own parameter set in `delphi-inspect.ps1`. `-Platform` and
+`-BuildSystem` are declared only for `ListInstalled` and `DetectLatest`, so
+`-Locate -Name <v> -Platform Win64 -BuildSystem MSBuild` exits 1 with "Parameter set
+cannot be resolved". Its JSON envelope also differs: `locate` returns
+`result.rootDir`, while `detectLatest` and `listInstalled` return
+`result.installation.rootDir`. `-Locate` performs no readiness assessment either --
+it returns the registry RootDir whether or not the platform is usable there.
+
+**Why:** the module builds exactly that rejected argument list for a pinned
+`-Toolchain` (`Invoke-DelphiBuild.ps1`, `Invoke-TestBuild.ps1`) and reads the
+detectLatest-shaped property for every command, so the documented "Pin the Delphi
+version" feature has never worked -- see issue #30. `Invoke-BuildPipeline` surfaces
+it as `delphi-inspect.ps1 exited with code 1`, which does not point at the cause, and
+the StrictMode throw from the absent `installation` property is reported as "Failed
+to parse delphi-inspect.ps1 output as JSON" for JSON that parsed fine.
+
+**How to apply:** when wiring any inspect command, check which parameter set accepts
+your arguments and which envelope shape it returns; do not assume the
+`result.installation.*` shape. A 628-test green suite said nothing about this, because
+nothing covers the pinned path.

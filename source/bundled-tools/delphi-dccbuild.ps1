@@ -164,6 +164,10 @@ NOTES
   Justification='Function returns multiple KEY=VALUE lines from cmd.exe set; plural noun is accurate.')]
 [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseSingularNouns', 'Resolve-DccPaths',
   Justification='Function resolves an array of paths; plural noun is accurate.')]
+[Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseSingularNouns', 'Get-CompilerBinFolders',
+  Justification='Function returns the ordered list of bin subdirectories to probe; plural noun is accurate.')]
+[Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseSingularNouns', 'Get-CompilerPathCandidates',
+  Justification='Function returns the ordered list of compiler paths to probe; plural noun is accurate.')]
 [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingWriteHost', '',
   Justification='Write-Host is intentional: -ShowOutput tees build text directly to the console host.')]
 param(
@@ -332,7 +336,7 @@ $ExitProjectNotFound  = 4
 $ExitBuildFailed      = 5
 $ExitOutputDirError   = 6
 
-$script:Version = '0.4.16'
+$script:Version = '0.4.17'
 
 # Platform -> DCC compiler base-name map.
 # Mirrors the CompilerMap in delphi-inspect.ps1; kept local so this script
@@ -421,20 +425,47 @@ function Get-CompilerName {
   return $script:CompilerMap[$Platform]
 }
 
-# Return the bin subdirectory name for the given compiler base name.
-# 64-bit compilers live in bin64; all others live in bin.
-function Get-CompilerBinFolder {
+# Return the bin subdirectory names to search, in preference order, for the
+# given compiler base name.
+#
+# bin64 encodes the HOST architecture of the toolset, NOT the target platform
+# of the compilers inside it.  Only Delphi 12 Athens and later ship a bin64 at
+# all, and there it holds a 64-bit hosted build of BOTH dcc32.exe and dcc64.exe
+# -- distinct binaries from their bin\ counterparts, not copies.  XE2 through
+# 11 Alexandria have no bin64 and keep every compiler in bin\, including dcc64
+# and the other 64-bit target compilers (dccosx64, dcclinux64, dccaarm64,
+# dcciosarm64, ...).
+#
+# So a 64-bit target compiler is searched for in bin64 first -- preferring the
+# 64-bit hosted build where one exists, as on 12 and 13 -- and in bin second,
+# where XE2..11 keep it.  Every other compiler resolves from bin on all
+# versions.  Which candidate wins is decided by probing the filesystem in
+# Get-CompilerPath, never by a version number: -RootDir may point at an
+# arbitrary trimmed toolchain tree that carries no reliable version marker.
+function Get-CompilerBinFolders {
   param([string]$CompilerName)
-  if ($CompilerName.EndsWith('64') -or $CompilerName -eq 'dccarm64ec') { return 'bin64' }
-  return 'bin'
+  if ($CompilerName.EndsWith('64') -or $CompilerName -eq 'dccarm64ec') { return @('bin64', 'bin') }
+  return @('bin')
 }
 
-# Build the full path to the DCC compiler executable.
+# Build the full paths to the DCC compiler executable for the given platform,
+# in the order they should be probed.  Exposed separately from Get-CompilerPath
+# so a failed resolution can report every path it tried.
+function Get-CompilerPathCandidates {
+  param([string]$RootDir, [string]$Platform)
+  $name    = Get-CompilerName -Platform $Platform
+  $folders = @(Get-CompilerBinFolders -CompilerName $name)
+  return @($folders | ForEach-Object { Join-Path (Join-Path $RootDir $_) "$name.exe" })
+}
+
+# Resolve the DCC compiler executable by probing the candidate paths in order.
+# Returns the first candidate that exists on disk, or $null when none do.
 function Get-CompilerPath {
   param([string]$RootDir, [string]$Platform)
-  $name   = Get-CompilerName -Platform $Platform
-  $folder = Get-CompilerBinFolder -CompilerName $name
-  return Join-Path (Join-Path $RootDir $folder) "$name.exe"
+  foreach ($candidate in (Get-CompilerPathCandidates -RootDir $RootDir -Platform $Platform)) {
+    if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+  }
+  return $null
 }
 
 # Resolve the working directory the compiler will run in.
@@ -773,9 +804,13 @@ try {
     }
   }
 
+  # Get-CompilerPath probes bin64 then bin (see Get-CompilerBinFolders), so a
+  # null result means the compiler was absent from every candidate location --
+  # report them all rather than only the preferred one.
   $compilerPath = Get-CompilerPath -RootDir $resolvedRootDir -Platform $Platform
-  if (-not (Test-Path -LiteralPath $compilerPath)) {
-    Write-Error "DCC compiler not found: $compilerPath" -ErrorAction Continue
+  if ($null -eq $compilerPath) {
+    $triedPaths = @(Get-CompilerPathCandidates -RootDir $resolvedRootDir -Platform $Platform) -join '; '
+    Write-Error "DCC compiler not found for platform ${Platform}. Tried: $triedPaths" -ErrorAction Continue
     exit $ExitRootDirError
   }
 

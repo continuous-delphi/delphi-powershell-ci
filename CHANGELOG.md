@@ -3,6 +3,35 @@
 All notable changes to this project will be documented in this file.
 
 ---
+## [0.4.35]
+- Bump bundled `delphi-inspect` to 1.5.0 and `delphi-dccbuild` to 0.4.17: 64-bit
+  target compilers are now found on Delphi versions before 12 Athens. Both tools
+  derived the compiler's bin subdirectory from the compiler name ending in `64`
+  and so looked in `bin64`, which is the **64-bit hosted** toolset rather than
+  "where the 64-bit target compilers live". Only 12 Athens and later ship
+  compilers there; XE2 through 11 Alexandria keep every compiler in `bin`. A
+  `Win64` build against 10.4 Sydney or 11 Alexandria therefore failed to resolve
+  a compiler at all under the DCCBuild engine, and `delphi-inspect` reported a
+  fully working installation as `partialInstall` -- which, because toolchain
+  detection gates on readiness, made `-Platform Win64` unusable on those versions
+  without an explicit `-ToolchainRootDir`. Both tools now probe `bin64` then
+  `bin` and let the filesystem decide; behaviour on 12 and 13 is unchanged. Every
+  64-bit target was affected, not just `Win64`
+  ([delphi-inspect #38](https://github.com/continuous-delphi/delphi-inspect/issues/38),
+  [delphi-dccbuild #23](https://github.com/continuous-delphi/delphi-dccbuild/issues/23))
+- The refreshed `delphi-inspect` also maps `WinARM64EC`, which its `-Platform`
+  validation accepted but which had no compiler mapped, so requesting it died
+  inside the tool with
+  `Registry access failed: You cannot call a method on a null-valued expression`.
+  It now reports `ready` against a 13 Florence Update 1 installation. The module
+  needed no change for this -- `platform` is a free-form string in both the CLI
+  parameter and the JSON schema, so new platforms pass straight through
+  ([delphi-inspect #39](https://github.com/continuous-delphi/delphi-inspect/issues/39))
+- `delphi-inspect` readiness results gained a `compilerPath` field reporting which
+  bin subdirectory the compiler was resolved from. `Invoke-BuildPipeline` reads
+  `rootDir` and is unaffected by the addition
+
+---
 ## [0.4.34]
 - New **Test** pipeline action and `Invoke-DelphiTest` command for DUnitX test
   executables, bundling `delphi-test` v0.1.5 as the tenth bundled tool. It runs

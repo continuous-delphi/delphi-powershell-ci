@@ -71,8 +71,8 @@ NOTES
 #>
 
 [CmdletBinding(DefaultParameterSetName='Version')]
-[Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseDeclaredVarsMoreThanAssignments', 'ExitInvalidArguments',
-  Justification='Reserved exit code constant; not yet referenced in code paths')]
+[Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseSingularNouns', 'Get-CompilerBinFolders',
+  Justification='Function returns the ordered list of bin subdirectories to probe; plural noun is accurate.')]
 param(
   [Parameter(ParameterSetName='Version')]
   [switch]$Version,
@@ -122,21 +122,27 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 # Tool version
-$ToolVersion = '1.4.0'
+$ToolVersion = '1.5.0'
 
 # Exit code constants -- single source of truth for the exit code contract.
 $ExitSuccess              = 0   # normal completion
 $ExitUnexpectedError      = 1   # unhandled exception or PS binder failure
-$ExitInvalidArguments     = 2   # reserved; not currently used
+$ExitInvalidArguments     = 2   # -Platform has no $script:CompilerMap entry
 $ExitDatasetError         = 3   # data file missing or unparseable
 $ExitAliasNotFound        = 4   # -Resolve name not in dataset
 $ExitRegistryError        = 5   # -ListInstalled registry access failure
 $ExitNoInstallationsFound = 6   # -ListInstalled: no ready/partial entries
 
 # Platform -> compiler base-name map; shared by Get-DccReadiness and Get-MSBuildReadiness.
+# Every value in the -Platform ValidateSet above must have an entry here (see the
+# guard in the dispatch block and CompilerMap.Tests.ps1).
+# Mirrors the CompilerMap in delphi-dccbuild.ps1; kept local so neither script
+# depends on the other at runtime.  CompilerMap.Tests.ps1 compares the two when
+# the sibling repo is present, so the deliberate duplicate cannot drift unnoticed.
 $script:CompilerMap = @{
   'Win32'        = 'dcc32'
   'Win64'        = 'dcc64'
+  'WinARM64EC'   = 'dccarm64ec'
   'macOS32'      = 'dccosx'
   'macOS64'      = 'dccosx64'
   'macOSARM64'   = 'dccosxarm64'
@@ -880,13 +886,103 @@ function Test-EnvOptionsLibraryPath {
   }
 }
 
+# Return the compiler base name (without extension) for the given platform.
+# Throws naming the platform when $script:CompilerMap has no entry for it, which
+# can only happen if a platform is added to the -Platform ValidateSet and not to
+# the map.  Without this the first use of the $null value threw
+# "You cannot call a method on a null-valued expression" from inside the
+# readiness loop, which the dispatch catch then relabelled "Registry access
+# failed" -- indistinguishable from a genuine registry fault.
+function Get-CompilerName {
+  param([string]$Platform)
+
+  $name = $script:CompilerMap[$Platform]
+  if ([string]::IsNullOrWhiteSpace($name)) {
+    $known = @($script:CompilerMap.Keys | Sort-Object) -join ', '
+    throw "No compiler is mapped for platform '$Platform'. Mapped platforms: $known"
+  }
+  return $name
+}
+
+# Return the bin subdirectory names to search, in preference order, for the
+# given compiler base name.
+#
+# bin64 encodes the HOST architecture of the toolset, NOT the target platform of
+# the compilers inside it.  Only Delphi 12 Athens and later ship COMPILERS in a
+# bin64, and there it holds a 64-bit hosted build of BOTH dcc32.exe and
+# dcc64.exe -- distinct binaries from their bin counterparts, not copies.  XE2
+# through 11 Alexandria keep every compiler in bin, including dcc64 and the other
+# 64-bit target compilers (dccosx64, dcclinux64, dccaarm64, dcciosarm64, ...).
+# Those versions DO have a bin64 directory -- measured on the real 10.4 Sydney
+# and 11 Alexandria trees, where it holds 64-bit runtime packages (.bpl) and no
+# compiler at all.  That is why resolution probes for the compiler FILE below and
+# never for the existence of the folder.
+#
+# So a 64-bit target compiler is searched for in bin64 first -- preferring the
+# 64-bit hosted build where one exists, as on 12 and 13 -- and in bin second,
+# where XE2..11 keep it.  Every other compiler resolves from bin on all versions:
+# dcc32 is NOT taken from the bin64 copy that 12 and later also ship.
+# dccarm64ec is 64-bit hosted only and does not end in '64', so it is named here.
+#
+# Mirrors Get-CompilerBinFolders in delphi-dccbuild.ps1.
+function Get-CompilerBinFolders {
+  param([string]$CompilerName)
+
+  if ($CompilerName.EndsWith('64') -or $CompilerName -eq 'dccarm64ec') { return @('bin64', 'bin') }
+  return @('bin')
+}
+
+# Resolve the single directory under $RootDir that the caller should probe for
+# the platform's compiler.  Which candidate wins is decided by the filesystem,
+# never by a version number: the registry RootDir may point at any installation
+# layout and probing covers them all.
+#
+# $RequiredFiles lists the file names the caller needs in one place, compiler
+# executable first.  A candidate wins only if it holds ALL of them, because a
+# compiler reads the .cfg sitting beside it -- a .cfg next to the OTHER copy of
+# the compiler is never consulted.  The installed 13 Florence makes this
+# concrete: bin64\dcclinux64.exe ships with no .cfg while bin\ has the exe and
+# the .cfg, so bin is the only buildable pair and bin64 would misreport a
+# working Linux64 installation as partialInstall.
+#
+# When no candidate holds the full set, the first candidate holding the compiler
+# itself wins, so an incomplete installation is still reported against the
+# directory the compiler is really in.  When the compiler is in none of them the
+# least-preferred candidate is returned -- always bin, where every version from
+# XE2 on keeps its compilers -- so the reported compilerPath names the directory
+# a reader would expect to check, not the bin64 that only 12 and later have.
+#
+# Returning one directory is what keeps compilerFound and cfgFound paired: they
+# can never be reported from a dcc64.exe in one folder and a dcc64.cfg in the
+# other.
+function Resolve-CompilerBinPath {
+  param(
+    [string]$RootDir,
+    [string]$CompilerName,
+    [string[]]$RequiredFiles
+  )
+
+  $candidates = @(Get-CompilerBinFolders -CompilerName $CompilerName | ForEach-Object { Join-Path $RootDir $_ })
+  if ($candidates.Count -eq 1) { return $candidates[0] }
+
+  foreach ($candidate in $candidates) {
+    $missing = @($RequiredFiles | Where-Object { -not (Test-Path -LiteralPath (Join-Path $candidate $_)) })
+    if ($missing.Count -eq 0) { return $candidate }
+  }
+  foreach ($candidate in $candidates) {
+    if (Test-Path -LiteralPath (Join-Path $candidate $RequiredFiles[0])) { return $candidate }
+  }
+  return $candidates[-1]
+}
+
 function Get-DccReadiness {
   param(
     [psobject]$Entry,
     [string]$Platform
   )
-  $compilerExe = "$($script:CompilerMap[$Platform]).exe"
-  $cfgFile     = "$($script:CompilerMap[$Platform]).cfg"
+  $compilerName = Get-CompilerName -Platform $Platform
+  $compilerExe  = "$compilerName.exe"
+  $cfgFile      = "$compilerName.cfg"
 
   $result = [pscustomobject]@{
     verDefine     = $Entry.verDefine
@@ -895,6 +991,7 @@ function Get-DccReadiness {
     registryFound = $null
     rootDir       = $null
     rootDirExists = $null
+    compilerPath  = $null
     compilerFound = $null
     cfgFound      = $null
   }
@@ -921,12 +1018,12 @@ function Get-DccReadiness {
     return $result
   }
 
-  $compilerBinFolder = if ($script:CompilerMap[$Platform].EndsWith('64')) { 'bin64' } else { 'bin' }
-  $compilerBinPath   = Join-Path $rootDir $compilerBinFolder
+  $compilerBinPath = Resolve-CompilerBinPath -RootDir $rootDir -CompilerName $compilerName -RequiredFiles @($compilerExe, $cfgFile)
   $result.registryFound = $true
   $result.rootDir       = $rootDir
   $result.rootDirExists = Test-Path -LiteralPath $rootDir
-  $result.compilerFound = Test-Path -LiteralPath (Join-Path $compilerBinPath $compilerExe)
+  $result.compilerPath  = Join-Path $compilerBinPath $compilerExe
+  $result.compilerFound = Test-Path -LiteralPath $result.compilerPath
   $result.cfgFound      = Test-Path -LiteralPath (Join-Path $compilerBinPath $cfgFile)
 
   if ($result.rootDirExists -and $result.compilerFound -and $result.cfgFound) {
@@ -944,7 +1041,8 @@ function Get-MSBuildReadiness {
     [string]$Platform
   )
 
-  $compilerExe = "$($script:CompilerMap[$Platform]).exe"
+  $compilerName = Get-CompilerName -Platform $Platform
+  $compilerExe  = "$compilerName.exe"
 
   $result = [pscustomobject]@{
     verDefine                = $Entry.verDefine
@@ -955,6 +1053,7 @@ function Get-MSBuildReadiness {
     rsvarsPath               = $null
     rootDirExists            = $null
     rsvarsFound              = $null
+    compilerPath             = $null
     compilerFound            = $null
     envOptionsFound          = $null
     envOptionsHasLibraryPath = $null
@@ -982,9 +1081,10 @@ function Get-MSBuildReadiness {
     return $result
   }
 
-  $binPath           = Join-Path $rootDir 'bin'
-  $compilerBinFolder = if ($script:CompilerMap[$Platform].EndsWith('64')) { 'bin64' } else { 'bin' }
-  $compilerBinPath   = Join-Path $rootDir $compilerBinFolder
+  $binPath         = Join-Path $rootDir 'bin'
+  # MSBuild readiness asserts only that the compiler exists; the .cfg is not part
+  # of its ready criteria, so it is not part of the folder choice either.
+  $compilerBinPath = Resolve-CompilerBinPath -RootDir $rootDir -CompilerName $compilerName -RequiredFiles @($compilerExe)
   $bdsVersion = Split-Path -Leaf $Entry.regKeyRelativePath
   $envOptPath = Join-Path (Join-Path (Join-Path (Join-Path $env:APPDATA 'Embarcadero') 'BDS') $bdsVersion) 'EnvOptions.proj'
 
@@ -993,7 +1093,8 @@ function Get-MSBuildReadiness {
   $result.rsvarsPath      = Join-Path $binPath 'rsvars.bat'
   $result.rootDirExists   = Test-Path -LiteralPath $rootDir
   $result.rsvarsFound     = Test-Path -LiteralPath $result.rsvarsPath
-  $result.compilerFound   = Test-Path -LiteralPath (Join-Path $compilerBinPath $compilerExe)
+  $result.compilerPath    = Join-Path $compilerBinPath $compilerExe
+  $result.compilerFound   = Test-Path -LiteralPath $result.compilerPath
   $result.envOptionsFound = Test-Path -LiteralPath $envOptPath
 
   if ($result.envOptionsFound) {
@@ -1034,6 +1135,7 @@ function Write-ListInstalledOutput {
           registryFound = $inst.registryFound
           rootDir       = $inst.rootDir
           rootDirExists = $inst.rootDirExists
+          compilerPath  = $inst.compilerPath
           compilerFound = $inst.compilerFound
           cfgFound      = $inst.cfgFound
         }
@@ -1047,6 +1149,7 @@ function Write-ListInstalledOutput {
           rsvarsPath               = $inst.rsvarsPath
           rootDirExists            = $inst.rootDirExists
           rsvarsFound              = $inst.rsvarsFound
+          compilerPath             = $inst.compilerPath
           compilerFound            = $inst.compilerFound
           envOptionsFound          = $inst.envOptionsFound
           envOptionsHasLibraryPath = $inst.envOptionsHasLibraryPath
@@ -1086,9 +1189,11 @@ function Write-ListInstalledOutput {
     Write-Output ("  {0,-26}{1}" -f 'registryFound', $regFoundStr)
     Write-Output ("  {0,-26}{1}" -f 'rootDir', $rootDirStr)
     Write-Output ("  {0,-26}{1}" -f 'rootDirExists', $rootExistsStr)
+    $compPathStr = if ($null -ne $inst.compilerPath) { $inst.compilerPath } else { 'null' }
     if ($BuildSystem -eq 'DCC') {
       $compFoundStr = if ($null -ne $inst.compilerFound) { $inst.compilerFound.ToString().ToLower() } else { 'null' }
       $cfgFoundStr  = if ($null -ne $inst.cfgFound)      { $inst.cfgFound.ToString().ToLower()      } else { 'null' }
+      Write-Output ("  {0,-26}{1}" -f 'compilerPath', $compPathStr)
       Write-Output ("  {0,-26}{1}" -f 'compilerFound', $compFoundStr)
       Write-Output ("  {0,-26}{1}" -f 'cfgFound', $cfgFoundStr)
     } else {
@@ -1099,6 +1204,7 @@ function Write-ListInstalledOutput {
       $hasLibStr      = if ($null -ne $inst.envOptionsHasLibraryPath) { $inst.envOptionsHasLibraryPath.ToString().ToLower() } else { 'null' }
       Write-Output ("  {0,-26}{1}" -f 'rsvarsPath', $rsvPathStr)
       Write-Output ("  {0,-26}{1}" -f 'rsvarsFound', $rsvFoundStr)
+      Write-Output ("  {0,-26}{1}" -f 'compilerPath', $compPathStr)
       Write-Output ("  {0,-26}{1}" -f 'compilerFound', $compFoundStr)
       Write-Output ("  {0,-26}{1}" -f 'envOptionsFound', $envOptFoundStr)
       Write-Output ("  {0,-26}{1}" -f 'envOptionsHasLibraryPath', $hasLibStr)
@@ -1131,6 +1237,7 @@ function Write-DetectLatestOutput {
           registryFound = $Installation.registryFound
           rootDir       = $Installation.rootDir
           rootDirExists = $Installation.rootDirExists
+          compilerPath  = $Installation.compilerPath
           compilerFound = $Installation.compilerFound
           cfgFound      = $Installation.cfgFound
         }
@@ -1144,6 +1251,7 @@ function Write-DetectLatestOutput {
           rsvarsPath               = $Installation.rsvarsPath
           rootDirExists            = $Installation.rootDirExists
           rsvarsFound              = $Installation.rsvarsFound
+          compilerPath             = $Installation.compilerPath
           compilerFound            = $Installation.compilerFound
           envOptionsFound          = $Installation.envOptionsFound
           envOptionsHasLibraryPath = $Installation.envOptionsHasLibraryPath
@@ -1173,13 +1281,16 @@ function Write-DetectLatestOutput {
   Write-Output ("  {0,-26}{1}" -f 'registryFound', $Installation.registryFound.ToString().ToLower())
   Write-Output ("  {0,-26}{1}" -f 'rootDir', $Installation.rootDir)
   Write-Output ("  {0,-26}{1}" -f 'rootDirExists', $Installation.rootDirExists.ToString().ToLower())
+  $compPathStr = if ($null -ne $Installation.compilerPath) { $Installation.compilerPath } else { 'null' }
   if ($BuildSystem -eq 'DCC') {
+    Write-Output ("  {0,-26}{1}" -f 'compilerPath', $compPathStr)
     Write-Output ("  {0,-26}{1}" -f 'compilerFound', $Installation.compilerFound.ToString().ToLower())
     Write-Output ("  {0,-26}{1}" -f 'cfgFound', $Installation.cfgFound.ToString().ToLower())
   } else {
     Write-Output ("  {0,-26}{1}" -f 'rsvarsPath', $Installation.rsvarsPath)
     Write-Output ("  {0,-26}{1}" -f 'rsvarsFound', $Installation.rsvarsFound.ToString().ToLower())
     $compFoundStr = if ($null -ne $Installation.compilerFound) { $Installation.compilerFound.ToString().ToLower() } else { 'null' }
+    Write-Output ("  {0,-26}{1}" -f 'compilerPath', $compPathStr)
     Write-Output ("  {0,-26}{1}" -f 'compilerFound', $compFoundStr)
     Write-Output ("  {0,-26}{1}" -f 'envOptionsFound', $Installation.envOptionsFound.ToString().ToLower())
     $hasLibStr = if ($null -ne $Installation.envOptionsHasLibraryPath) { $Installation.envOptionsHasLibraryPath.ToString().ToLower() } else { 'null' }
@@ -1298,6 +1409,25 @@ try {
   if ($ListKnown) {
     Write-ListKnownOutput -Data $data -ToolVersion $ToolVersion -Format $Format
     exit $ExitSuccess
+  }
+
+  # -Platform is only consulted by the readiness commands.  Resolve its compiler
+  # name up front so a platform present in the ValidateSet but missing from
+  # $script:CompilerMap fails here, naming the platform, instead of throwing a
+  # null-method error from inside the readiness loop where the catch below
+  # relabels it "Registry access failed".  Unreachable while the two agree --
+  # CompilerMap.Tests.ps1 asserts that they do.
+  if ($ListInstalled -or $DetectLatest) {
+    try {
+      $null = Get-CompilerName -Platform $Platform
+    } catch {
+      if ($Format -eq 'json') {
+        Write-JsonError -ToolVersion $ToolVersion -Command $commandName -Code $ExitInvalidArguments -Message $_.Exception.Message
+      } else {
+        Write-Error $_.Exception.Message -ErrorAction Continue
+      }
+      exit $ExitInvalidArguments
+    }
   }
 
   if ($ListInstalled) {
