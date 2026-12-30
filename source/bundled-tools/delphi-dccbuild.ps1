@@ -32,9 +32,15 @@ USAGE
 NOTES
   -RootDir is the Delphi installation root (e.g. C:\RAD\Studio\23.0).
   rsvars.bat is expected at <RootDir>\bin\rsvars.bat.
-  The compiler executable is located at:
-    <RootDir>\bin\<compiler>.exe   (Win32, macOS32, iOS32, iOSSimulator32, Android32)
-    <RootDir>\bin64\<compiler>.exe (Win64, WinARM64EC, macOS64, macOSARM64, Linux64, etc.)
+  The compiler executable is FOUND BY PROBING, not by a fixed per-platform path:
+    32-bit target compilers      <RootDir>\bin\<compiler>.exe
+    64-bit target compilers      <RootDir>\bin64\ if present, else <RootDir>\bin\
+  bin64 is the 64-bit HOSTED toolset -- only 12 Athens and later ship compilers
+  there, while XE2..11 keep every compiler in bin (see Get-CompilerBinFolders).
+  Where both hold the executable, the copy whose <compiler>.cfg sits beside it
+  wins, because DCC reads its config from the directory it runs from; failing
+  that, the first copy found wins.  The chosen paths are reported as
+  compilerPath and compilerConfigPath on the result object.
 
   When piped a delphi-inspect result object, RootDir is taken from the
   object's .rootDir property.  An explicit -RootDir parameter takes precedence.
@@ -336,7 +342,7 @@ $ExitProjectNotFound  = 4
 $ExitBuildFailed      = 5
 $ExitOutputDirError   = 6
 
-$script:Version = '0.4.17'
+$script:Version = '0.4.19'
 
 # Platform -> DCC compiler base-name map.
 # Mirrors the CompilerMap in delphi-inspect.ps1; kept local so this script
@@ -458,11 +464,50 @@ function Get-CompilerPathCandidates {
   return @($folders | ForEach-Object { Join-Path (Join-Path $RootDir $_) "$name.exe" })
 }
 
+# Return the path of the .cfg DCC auto-loads for a given compiler executable:
+# <name>.cfg in the SAME directory.  DCC reads the config sitting beside the
+# executable it is running, so a .cfg next to a different copy of the compiler is
+# never consulted -- which is the whole reason the pairing below matters.
+function Get-CompilerConfigPath {
+  param([string]$CompilerPath)
+  return [System.IO.Path]::ChangeExtension($CompilerPath, '.cfg')
+}
+
 # Resolve the DCC compiler executable by probing the candidate paths in order.
-# Returns the first candidate that exists on disk, or $null when none do.
+# Returns the chosen candidate, or $null when none of them exist.
+#
+# A candidate whose .cfg sits beside it WINS over an earlier candidate that has
+# the executable alone (#24).  Measured on the installed 13 Florence:
+#
+#     bin\dcclinux64.exe   AND  bin\dcclinux64.cfg
+#     bin64\dcclinux64.exe  --  no bin64\dcclinux64.cfg at all
+#
+# so probing for the executable alone picked the one copy that cannot read a
+# config, and the build died with F1027 Unit not found: 'System.pas' while the
+# bin\ copy would have built.  Win64 is unaffected on that installation (bin64
+# carries dcc64.exe and dcc64.cfg together), so this is specific to the
+# cross-target compilers.
+#
+# The exe-only pass is a FALLBACK, not a requirement: a missing .cfg must never
+# be fatal.  -NoConfig exists to build without one, and the trimmed portable 12
+# Athens tree carries bin\dccosx64.exe with no .cfg anywhere.
+#
+# -NoConfig deliberately does NOT change this order.  It suppresses READING the
+# config, not the question of which compiler binary to run, and leaving the
+# resolution a pure function of the filesystem keeps one resolved path for every
+# caller -- including delphi-inspect, which reports the same folder from the same
+# rule.  The cost is that a -NoConfig build may run bin\ where bin64\ also exists;
+# that is a host-architecture difference, not a build-output one.
 function Get-CompilerPath {
   param([string]$RootDir, [string]$Platform)
-  foreach ($candidate in (Get-CompilerPathCandidates -RootDir $RootDir -Platform $Platform)) {
+
+  $candidates = @(Get-CompilerPathCandidates -RootDir $RootDir -Platform $Platform)
+
+  foreach ($candidate in $candidates) {
+    if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) { continue }
+    if (Test-Path -LiteralPath (Get-CompilerConfigPath -CompilerPath $candidate) -PathType Leaf) { return $candidate }
+  }
+  foreach ($candidate in $candidates) {
     if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
   }
   return $null
@@ -814,6 +859,21 @@ try {
     exit $ExitRootDirError
   }
 
+  # A BUILD THAT RUNS WITHOUT A CONFIG MUST NOT DO SO SILENTLY (#24).
+  # Get-CompilerPath prefers a compiler whose .cfg sits beside it, so a null here
+  # means no candidate had one: the compiler starts with no default unit search
+  # paths, and the resulting F1027 names a missing UNIT rather than the missing
+  # config, which is what makes it hard to attribute.
+  #
+  # Published on the result object rather than as a warning.  Write-Warning lands
+  # on STDOUT in a redirected child process -- measured, not assumed -- which
+  # would staple warning text onto the single JSON line that -Format json writes
+  # there, and that is the shape every automated caller uses.  A missing .cfg is
+  # not an error either: -NoConfig builds without one on purpose, and the trimmed
+  # portable toolchains ship without one.
+  $compilerConfigPath = Get-CompilerConfigPath -CompilerPath $compilerPath
+  if (-not (Test-Path -LiteralPath $compilerConfigPath -PathType Leaf)) { $compilerConfigPath = $null }
+
   $resolvedProjectFile = [System.IO.Path]::GetFullPath($ProjectFile)
   if (-not (Test-Path -LiteralPath $resolvedProjectFile)) {
     Write-Error "Project file not found: $resolvedProjectFile" -ErrorAction Continue
@@ -895,6 +955,11 @@ try {
     rootDir        = $resolvedRootDir
     rsvarsPath     = $rsvarsPath
     compilerPath   = $compilerPath
+    # The .cfg DCC auto-loads: <compilerPath> with a .cfg extension, when that
+    # file exists.  Null means the resolved compiler has none beside it, so the
+    # build runs with no default unit search paths -- see noConfig below for
+    # whether that was asked for.
+    compilerConfigPath = $compilerConfigPath
     exeOutputDir   = if ([string]::IsNullOrWhiteSpace($ExeOutputDir))  { $null } else { $ExeOutputDir }
     dcuOutputDir   = if ([string]::IsNullOrWhiteSpace($DcuOutputDir))  { $null } else { $DcuOutputDir }
     unitSearchPath = if ($UnitSearchPath.Count -eq 0) { $null } else { $UnitSearchPath }
