@@ -122,19 +122,9 @@ function Invoke-DelphiBuild {
         Write-DelphiCiMessage -Level 'WARN' -Message "Both -ToolchainRootDir and -Toolchain '$Toolchain' supplied; rootDir takes precedence and registry detection is skipped."
     }
 
-    # delphi-inspect uses 'DCC' for the DCC build system, not 'DCCBuild'.
-    # Skip building inspect args when an explicit root is supplied.
-    $inspectArgs = @()
-    if (-not $useExplicitRoot) {
-        $buildSystem = if ($BuildEngine -eq 'DCCBuild') { 'DCC' } else { 'MSBuild' }
-        $inspectArgs = if ($Toolchain -eq 'Latest') {
-            @('-DetectLatest', '-Platform', $Platform, '-BuildSystem', $buildSystem)
-        }
-        else {
-            @('-Locate', '-Name', $Toolchain, '-Platform', $Platform, '-BuildSystem', $buildSystem)
-        }
-    }
-
+    # Toolchain resolution (which inspect command, which arguments, which result
+    # property) belongs to Invoke-BuildPipeline -- see #30, where this function
+    # and Invoke-TestBuild each built the same impossible -Locate argument list.
     $buildArgs = [System.Collections.Generic.List[string]]@(
         '-ProjectFile', $ProjectFile,
         '-Platform',    $Platform,
@@ -186,7 +176,8 @@ function Invoke-DelphiBuild {
             $pipelineParams['ExplicitRootDir'] = $ToolchainRootDir
         }
         else {
-            $pipelineParams['InspectArgs'] = $inspectArgs
+            $pipelineParams['Toolchain'] = $Toolchain
+            $pipelineParams['Platform']  = $Platform
         }
         $toolResult = Invoke-BuildPipeline @pipelineParams
     }

@@ -76,8 +76,19 @@ Selects the Delphi installation to use.
 
 | Value            | Effect |
 |-----------------|--------|
-| `Latest`         | Runs `delphi-inspect.ps1 -DetectLatest`. Default. |
-| Any other value  | Runs `delphi-inspect.ps1 -Locate -Name <value>` to pin by alias or VER### identifier. |
+| `Latest`         | Runs `delphi-inspect.ps1 -DetectLatest` for the requested platform and build system and uses the highest-versioned `ready` installation. Default. |
+| Any other value  | Pins to one version: `-Resolve` canonicalises the value (VER string, product name, or dataset alias), then `-ListInstalled` assesses that version's readiness for the requested platform and build system. |
+
+A pinned version is readiness-gated exactly like `Latest`: it must be installed
+*and* report `ready`, or the step fails before the build tool runs, with a
+message naming the version and what was wrong with it -- not installed, not
+supported for this platform and build system, or installed with a component
+missing. Gating matters most under MSBuild, where a missing `EnvOptions.proj`
+does not stop the build but produces `F1026 File not found` errors much later.
+
+To build against an unregistered installation, or to skip readiness validation
+deliberately, use `-ToolchainRootDir` instead. It takes precedence over
+`-Toolchain` and warns when both are supplied.
 
 ```
 Type:     String

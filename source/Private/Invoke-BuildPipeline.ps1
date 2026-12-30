@@ -1,9 +1,15 @@
 function Invoke-BuildPipeline {
     [CmdletBinding()]
     param(
-        # Inspect args drive registry-based toolchain detection. Not required
-        # when an explicit root is supplied via -ExplicitRootDir.
-        [string[]]$InspectArgs = @(),
+        # Toolchain selection, NOT a pre-built inspect argument list. This
+        # function owns every delphi-inspect interaction, because the command,
+        # its valid arguments and the property the rootDir comes back in all vary
+        # per selection mode -- and callers that assembled the list themselves
+        # got it wrong in two identical copies (#30). Callers now say WHAT they
+        # want resolved, not how.
+        [string]$Toolchain = 'Latest',
+
+        [string]$Platform = 'Win32',
 
         [Parameter(Mandatory)]
         [string[]]$BuildArgs,
@@ -39,11 +45,28 @@ function Invoke-BuildPipeline {
         }
         $rootDir = $ExplicitRootDir
     }
+    elseif ($Toolchain -ne 'Latest') {
+        # Pinned version. Resolve-PinnedToolchain canonicalises the alias and
+        # gates on readiness for this platform/build system, so a version that is
+        # not installed, or not usable for what was asked, is reported by NAME
+        # here instead of failing later inside the build tool (#30).
+        $buildSystem = if ($Engine -eq 'DCCBuild') { 'DCC' } else { 'MSBuild' }
+        $pinned = Resolve-PinnedToolchain -Toolchain $Toolchain -Platform $Platform -BuildSystem $buildSystem
+        if (-not $pinned.Success) {
+            Write-Error $pinned.Message
+            return & $newFailure 3
+        }
+        $rootDir = $pinned.RootDir
+    }
     else {
         $inspectPath = Join-Path $script:BundledToolsDir 'delphi-inspect.ps1'
 
-        # Run inspect with JSON output so we can extract rootDir from it
-        $jsonArgs    = $InspectArgs + @('-Format', 'json')
+        # -DetectLatest returns a single installation, so its rootDir is at
+        # result.installation.rootDir. That is NOT a shape every inspect command
+        # shares -- -Locate returns result.rootDir and -ListInstalled returns
+        # result.installations[] -- which is why the command and the property it
+        # is read from are chosen together, in one place (#30).
+        $jsonArgs    = @('-DetectLatest', '-Platform', $Platform, '-BuildSystem', $(if ($Engine -eq 'DCCBuild') { 'DCC' } else { 'MSBuild' }), '-Format', 'json')
         $jsonOutput  = & $script:PowerShellExe -NoProfile -NonInteractive -File $inspectPath @jsonArgs 2>&1
         $inspectExit = $LASTEXITCODE
 

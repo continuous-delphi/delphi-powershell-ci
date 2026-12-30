@@ -534,20 +534,39 @@ scoping rule.
 **What:** `-Locate` is its own parameter set in `delphi-inspect.ps1`. `-Platform` and
 `-BuildSystem` are declared only for `ListInstalled` and `DetectLatest`, so
 `-Locate -Name <v> -Platform Win64 -BuildSystem MSBuild` exits 1 with "Parameter set
-cannot be resolved". Its JSON envelope also differs: `locate` returns
-`result.rootDir`, while `detectLatest` and `listInstalled` return
-`result.installation.rootDir`. `-Locate` performs no readiness assessment either --
-it returns the registry RootDir whether or not the platform is usable there.
+cannot be resolved". Each command also returns its rootDir in a DIFFERENT place:
 
-**Why:** the module builds exactly that rejected argument list for a pinned
-`-Toolchain` (`Invoke-DelphiBuild.ps1`, `Invoke-TestBuild.ps1`) and reads the
-detectLatest-shaped property for every command, so the documented "Pin the Delphi
-version" feature has never worked -- see issue #30. `Invoke-BuildPipeline` surfaces
-it as `delphi-inspect.ps1 exited with code 1`, which does not point at the cause, and
-the StrictMode throw from the absent `installation` property is reported as "Failed
-to parse delphi-inspect.ps1 output as JSON" for JSON that parsed fine.
+| Command          | Where the rootDir is          |
+|------------------|-------------------------------|
+| `-Locate`        | `result.rootDir`              |
+| `-DetectLatest`  | `result.installation.rootDir` |
+| `-ListInstalled` | `result.installations[]` (one entry per dataset version) |
 
-**How to apply:** when wiring any inspect command, check which parameter set accepts
-your arguments and which envelope shape it returns; do not assume the
-`result.installation.*` shape. A 628-test green suite said nothing about this, because
-nothing covers the pinned path.
+`-Locate` performs no readiness assessment either -- it returns the registry
+RootDir whether or not the platform is usable there.
+
+> **Correction, 2026-12-30 (during #30).** This entry originally said
+> `detectLatest` and `listInstalled` shared `result.installation.rootDir`. They do
+> not: `listInstalled` returns a plural `installations` ARRAY. The table above is
+> measured against all three commands at inspect v1.5.0.
+
+**Why:** the module built exactly that rejected argument list for a pinned
+`-Toolchain`, in two copies (`Invoke-DelphiBuild.ps1` and `Invoke-TestBuild.ps1`),
+and read the detectLatest-shaped property for every command -- so the documented
+"Pin the Delphi version" feature had never worked (#30). `Invoke-BuildPipeline`
+surfaced it as `delphi-inspect.ps1 exited with code 1`, which does not point at the
+cause, and the StrictMode throw from the absent `installation` property would have
+been reported as "Failed to parse delphi-inspect.ps1 output as JSON" for JSON that
+parsed fine.
+
+**How to apply:** fixed in 0.4.36. Toolchain resolution now lives ENTIRELY in
+`Invoke-BuildPipeline`, which takes `-Toolchain`/`-Platform` rather than a
+pre-built `-InspectArgs` list, so the command, its arguments and the property its
+result is read from are chosen together in one place. A pinned version resolves
+through `Resolve-PinnedToolchain`: `-Resolve` canonicalises the alias, then
+`-ListInstalled -Readiness all` gates on readiness for the requested
+platform/build system. Do not reintroduce a caller-assembled inspect argument
+list -- that shape is what allowed two copies of one wrong command line.
+`Invoke-DelphiBuild.Tests.ps1` asserts `Invoke-BuildPipeline` has no `InspectArgs`
+parameter for that reason. A 628-test green suite said nothing about the original
+defect, because nothing covered the pinned path.

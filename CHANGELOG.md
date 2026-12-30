@@ -3,6 +3,38 @@
 All notable changes to this project will be documented in this file.
 
 ---
+## [0.4.36]
+- Fix `-Toolchain <version>`, which had never worked: pinning to a specific
+  Delphi version always failed with `delphi-inspect.ps1 exited with code 1`,
+  even on a machine where that version was installed and `-Toolchain Latest`
+  built the same project. Two layered defects, either of which alone kept the
+  feature dead. `Invoke-DelphiBuild` and `Invoke-TestBuild` each built
+  `-Locate -Name <v> -Platform <p> -BuildSystem <b>`, but `-Platform` and
+  `-BuildSystem` are not in `delphi-inspect`'s `Locate` parameter set, so the
+  binder rejected the command; and `Invoke-BuildPipeline` read the rootDir from
+  `result.installation.rootDir`, which is the `detectLatest` shape -- `locate`
+  returns `result.rootDir`. `-ToolchainRootDir` was the only way to target a
+  specific installation
+  [#30](https://github.com/continuous-delphi/delphi-powershell-ci/issues/30)
+- A pinned version is now readiness-gated exactly like `Latest`. `-Resolve`
+  canonicalises the value, so `VER370`, `Delphi 13 Florence` and the dataset
+  alias `Florence` all work, then `-ListInstalled` assesses that version's
+  readiness for the requested platform and build system. A version that is not
+  installed, does not support the requested platform/build system, or is missing
+  a component now fails before the build tool runs, naming the version and the
+  problem -- including where inspect looked for the missing file. Gating matters
+  most under MSBuild, where a missing `EnvOptions.proj` does not stop the build
+  but produces `F1026 File not found` errors much later
+- Toolchain resolution moved out of the two callers and into
+  `Invoke-BuildPipeline`, which now takes `-Toolchain`/`-Platform` instead of a
+  pre-built `-InspectArgs` list and derives the build system from `-Engine`.
+  Each inspect command and the property its result is read from are now chosen
+  together in one place; the duplicated argument list is what let one wrong
+  command line exist in two files. A test asserts the `InspectArgs` parameter
+  stays gone, since a caller resurrecting it would silently regress every pinned
+  build back to `Latest`
+
+---
 ## [0.4.35]
 - Bump bundled `delphi-inspect` to 1.5.0 and `delphi-dccbuild` to 0.4.17: 64-bit
   target compilers are now found on Delphi versions before 12 Athens. Both tools

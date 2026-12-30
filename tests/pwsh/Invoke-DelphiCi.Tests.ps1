@@ -1351,6 +1351,23 @@ InModuleScope 'Delphi.PowerShell.CI' {
                 }
             }
 
+            It 'forwards a pinned toolchain.version to Invoke-DelphiBuild as -Toolchain (#30)' {
+                # This is the documented surface for "Pin the Delphi version", and
+                # the value has to arrive intact -- spaces included -- for the
+                # pinned resolution path to have anything to resolve.
+                $job = script:New-BuildJob
+                $job['toolchain'] = @{ version = 'Delphi 13 Florence' }
+                Mock Resolve-DelphiCiConfig {
+                    script:New-MockConfig -Pipeline @(
+                        script:New-PipelineEntry -Action 'Build' -Jobs @($job)
+                    )
+                }
+                Invoke-DelphiCi
+                Should -Invoke Invoke-DelphiBuild -ParameterFilter {
+                    $Toolchain -eq 'Delphi 13 Florence'
+                }
+            }
+
             It 'forwards an empty -ToolchainRootDir when the job has no toolchain.rootDir' {
                 $job = script:New-BuildJob
                 Mock Resolve-DelphiCiConfig {

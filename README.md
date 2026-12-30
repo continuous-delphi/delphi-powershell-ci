@@ -107,8 +107,46 @@ Invoke-DelphiCi -ProjectFile .\source\MyApp.dproj -Toolchain VER370
 ```
 
 `-Toolchain Latest` (the default) detects the highest ready installation.
-Any other value is passed to `delphi-inspect` as a version name or
-compiler identifier (e.g. `VER370`, `Delphi 13 Florence`).
+Any other value pins the build to one specific version, named as a `VER`
+string, a product name, or any alias the dataset carries for it:
+
+```powershell
+-Toolchain VER370
+-Toolchain 'Delphi 13 Florence'
+-Toolchain Florence
+```
+
+**A pinned version is readiness-gated, exactly like `Latest`.** The named
+version has to be installed *and* report `ready` for the requested platform
+and build system, or the step fails before the build tool runs, naming the
+version and what was wrong with it:
+
+```
+Delphi 10.4 Sydney (VER340) is not installed -- the registry reports no
+entry for it. Use -Toolchain Latest for the newest ready installation, or
+-ToolchainRootDir for an installation that has no registry entry.
+
+Delphi 7 (VER150) does not support Win32 with MSBuild.
+
+Delphi 13 Florence (VER370) is installed but not ready for Linux64 with DCC:
+the compiler is missing (looked for C:\...\bin\dcclinux64.exe). Pass
+-ToolchainRootDir to build against it anyway, bypassing readiness validation.
+```
+
+Gating matters most under MSBuild, where a missing `EnvOptions.proj` or an
+empty `DelphiLibraryPath` does not stop the build -- it produces `F1026 File
+not found` errors much later, from a build that looked like it started
+correctly. That is the failure the readiness check exists to pre-empt, and a
+pinned build gets the same protection as a detected one.
+
+To build against an installation that has no registry entry at all (an xcopy
+or portable toolchain), use `-ToolchainRootDir`, which skips detection and
+readiness validation entirely:
+
+```powershell
+Invoke-DelphiCi -ProjectFile .\source\MyApp.dproj `
+    -ToolchainRootDir 'G:\toolchains\11-Alexandria'
+```
 
 ### Release build
 

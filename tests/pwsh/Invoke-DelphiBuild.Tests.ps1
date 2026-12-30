@@ -148,50 +148,56 @@ InModuleScope 'Delphi.PowerShell.CI' {
 
         }
 
-        Context 'inspect args -- toolchain selection' {
+        Context 'toolchain selection -- forwarded as intent, not as inspect args (#30)' {
 
-            It 'uses -DetectLatest when Toolchain is Latest (default)' {
+            # These tests previously asserted that this function built
+            # @('-Locate','-Name',$Toolchain,'-Platform',...,'-BuildSystem',...)
+            # for a pinned version. delphi-inspect REJECTS that combination --
+            # -Platform and -BuildSystem are not in its Locate parameter set --
+            # so the old assertions encoded the #30 bug and could not stay green
+            # while it was fixed. Toolchain resolution now belongs entirely to
+            # Invoke-BuildPipeline, which also derives the build system from
+            # -Engine, so what this function forwards is the selection itself.
+
+            It 'forwards Toolchain Latest (the default) to the pipeline' {
                 Invoke-DelphiBuild -ProjectFile 'C:\Fake\App.dproj'
                 Should -Invoke Invoke-BuildPipeline -ParameterFilter {
-                    $InspectArgs -contains '-DetectLatest'
+                    $Toolchain -eq 'Latest'
                 }
             }
 
-            It 'does not use -Locate when Toolchain is Latest' {
-                Invoke-DelphiBuild -ProjectFile 'C:\Fake\App.dproj'
-                Should -Invoke Invoke-BuildPipeline -ParameterFilter {
-                    $InspectArgs -notcontains '-Locate'
-                }
-            }
-
-            It 'uses -Locate and -Name when Toolchain is a specific version' {
+            It 'forwards a pinned version verbatim' {
                 Invoke-DelphiBuild -ProjectFile 'C:\Fake\App.dproj' -Toolchain 'VER370'
                 Should -Invoke Invoke-BuildPipeline -ParameterFilter {
-                    $InspectArgs -contains '-Locate' -and
-                    $InspectArgs -contains '-Name'   -and
-                    $InspectArgs -contains 'VER370'
+                    $Toolchain -eq 'VER370'
                 }
             }
 
-            It 'passes -Platform to inspect' {
+            It 'forwards a pinned product name with its spaces intact' {
+                Invoke-DelphiBuild -ProjectFile 'C:\Fake\App.dproj' -Toolchain 'Delphi 13 Florence'
+                Should -Invoke Invoke-BuildPipeline -ParameterFilter {
+                    $Toolchain -eq 'Delphi 13 Florence'
+                }
+            }
+
+            It 'forwards Platform to the pipeline' {
                 Invoke-DelphiBuild -ProjectFile 'C:\Fake\App.dproj' -Platform 'Win64'
                 Should -Invoke Invoke-BuildPipeline -ParameterFilter {
-                    $InspectArgs -contains '-Platform' -and $InspectArgs -contains 'Win64'
+                    $Platform -eq 'Win64'
                 }
             }
 
-            It 'passes -BuildSystem MSBuild to inspect for MSBuild engine' {
-                Invoke-DelphiBuild -ProjectFile 'C:\Fake\App.dproj' -BuildEngine MSBuild
-                Should -Invoke Invoke-BuildPipeline -ParameterFilter {
-                    $InspectArgs -contains '-BuildSystem' -and $InspectArgs -contains 'MSBuild'
-                }
-            }
-
-            It 'passes -BuildSystem DCC to inspect for DCCBuild engine' {
+            It 'forwards the engine, from which the pipeline derives the build system' {
                 Invoke-DelphiBuild -ProjectFile 'C:\Fake\App.dpr' -BuildEngine DCCBuild
                 Should -Invoke Invoke-BuildPipeline -ParameterFilter {
-                    $InspectArgs -contains '-BuildSystem' -and $InspectArgs -contains 'DCC'
+                    $Engine -eq 'DCCBuild'
                 }
+            }
+
+            It 'has no InspectArgs parameter to pass' {
+                # A caller resurrecting the old parameter would bind nothing and
+                # silently regress every pinned build back to Latest.
+                (Get-Command Invoke-BuildPipeline).Parameters.Keys | Should -Not -Contain 'InspectArgs'
             }
 
         }
@@ -205,10 +211,10 @@ InModuleScope 'Delphi.PowerShell.CI' {
                 }
             }
 
-            It 'does not build or pass InspectArgs when ToolchainRootDir is set' {
-                Invoke-DelphiBuild -ProjectFile 'C:\Fake\App.dproj' -ToolchainRootDir 'C:\Portable\D28'
+            It 'does not forward a toolchain selection when ToolchainRootDir is set' {
+                Invoke-DelphiBuild -ProjectFile 'C:\Fake\App.dproj' -ToolchainRootDir 'C:\Portable\D28' -Toolchain 'VER370'
                 Should -Invoke Invoke-BuildPipeline -ParameterFilter {
-                    $null -eq $InspectArgs -or $InspectArgs.Count -eq 0
+                    [string]::IsNullOrEmpty($Toolchain)
                 }
             }
 
@@ -219,10 +225,10 @@ InModuleScope 'Delphi.PowerShell.CI' {
                 }
             }
 
-            It 'still passes InspectArgs when ToolchainRootDir is absent' {
+            It 'still forwards the toolchain selection when ToolchainRootDir is absent' {
                 Invoke-DelphiBuild -ProjectFile 'C:\Fake\App.dproj'
                 Should -Invoke Invoke-BuildPipeline -ParameterFilter {
-                    $InspectArgs -contains '-DetectLatest'
+                    $Toolchain -eq 'Latest'
                 }
             }
 
@@ -605,9 +611,10 @@ InModuleScope 'Delphi.PowerShell.CI' {
 
             try {
                 $result = Invoke-BuildPipeline `
-                    -InspectArgs  @('-DetectLatest', '-Platform', 'Win32', '-BuildSystem', 'MSBuild') `
-                    -BuildArgs    @('-ProjectFile', 'C:\Fake\App.dproj', '-ShowOutput') `
-                    -Engine       'MSBuild'
+                    -Toolchain 'Latest' `
+                    -Platform  'Win32' `
+                    -BuildArgs @('-ProjectFile', 'C:\Fake\App.dproj', '-ShowOutput') `
+                    -Engine    'MSBuild'
             }
             finally {
                 $script:BundledToolsDir = $saved
@@ -1118,6 +1125,74 @@ Set-Content -LiteralPath `$OutputFile -Value '{"hints":0,"warnings":0,"errors":0
             $result.Success  | Should -Be $true
             $result.StepName | Should -Be 'Build'
             $result.ExitCode | Should -Be 0
+        }
+
+        Context 'pinned -Toolchain (#30)' {
+
+            BeforeAll {
+                # Pin to whatever THIS machine has rather than to one dev box's
+                # Delphi: ask inspect what -DetectLatest finds and reuse its
+                # identifiers. Every test below failed before #30 with
+                # "delphi-inspect.ps1 exited with code 1", whatever was installed.
+                $inspect = Join-Path $script:BundledToolsDir 'delphi-inspect.ps1'
+                $json    = & $script:PowerShellExe -NoProfile -NonInteractive -File $inspect -DetectLatest -Platform Win32 -BuildSystem MSBuild -Format json 2>&1
+                $latest  = (($json -join '') | ConvertFrom-Json).result.installation
+                $script:latestVerDefine   = $latest.verDefine
+                $script:latestProductName = $latest.productName
+                $script:latestRootDir     = $latest.rootDir
+                $script:dproj = [System.IO.Path]::GetFullPath(
+                    (Join-Path $PSScriptRoot '..\..' 'Examples\ConsoleProjectGroup\Source\ConsoleProject.dproj')
+                )
+            }
+
+            It 'detected a version to pin to' {
+                # Asserts the INPUT before the property, so a test that examined
+                # nothing cannot read as a pass.
+                $script:latestVerDefine | Should -Not -BeNullOrEmpty
+                $script:latestRootDir   | Should -Not -BeNullOrEmpty
+            }
+
+            It 'builds when pinned by verDefine' {
+                $result = Invoke-DelphiBuild -ProjectFile $script:dproj -Platform 'Win32' -Configuration 'Debug' -Toolchain $script:latestVerDefine
+                $result.Success  | Should -Be $true
+                $result.ExitCode | Should -Be 0
+            }
+
+            It 'builds when pinned by product name, spaces and all' {
+                $result = Invoke-DelphiBuild -ProjectFile $script:dproj -Platform 'Win32' -Configuration 'Debug' -Toolchain $script:latestProductName
+                $result.Success  | Should -Be $true
+                $result.ExitCode | Should -Be 0
+            }
+
+            It 'resolves the pinned version to the same root -DetectLatest reports' {
+                # The two selection modes read their rootDir from DIFFERENT
+                # inspect result properties (result.installation.rootDir vs
+                # result.installations[]), which is half of what #30 was. Asserted
+                # against real inspect output, not a hand-written fixture.
+                $pinned = Resolve-PinnedToolchain -Toolchain $script:latestVerDefine -Platform 'Win32' -BuildSystem 'MSBuild'
+                $pinned.Success | Should -Be $true
+                $pinned.RootDir | Should -Be $script:latestRootDir
+            }
+
+            It 'fails by name, not by exit code, for a version that cannot satisfy the request' {
+                # Delphi 2 is in the dataset and predates MSBuild, so this is
+                # notApplicable on every machine -- a deterministic assertion
+                # that needs no particular install. The not-installed and
+                # partially-installed outcomes are covered against the stub in
+                # Resolve-PinnedToolchain.Tests.ps1.
+                $result = Invoke-DelphiBuild -ProjectFile $script:dproj -Toolchain 'VER90' -ErrorVariable buildError -ErrorAction SilentlyContinue
+                $result.Success  | Should -Be $false
+                $result.ExitCode | Should -Be 3
+                ($buildError -join ' ') | Should -Match 'VER90'
+                ($buildError -join ' ') | Should -Not -Match 'exited with code'
+            }
+
+            It 'fails by name for an unknown version string' {
+                $result = Invoke-DelphiBuild -ProjectFile $script:dproj -Toolchain 'NoSuchDelphi' -ErrorVariable buildError -ErrorAction SilentlyContinue
+                $result.Success  | Should -Be $false
+                ($buildError -join ' ') | Should -Match 'NoSuchDelphi'
+            }
+
         }
 
     }

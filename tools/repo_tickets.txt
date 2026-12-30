@@ -1262,6 +1262,7 @@ better for JSON config, but join it before it crosses the process boundary.
 ---
 Title: -Toolchain <version> never resolves a toolchain: the -Locate call is rejected by the binder, and the rootDir is read from the wrong JSON property
 Issue: #30
+Status: closed
 Labels: bug
 Body:
 Pinning a Delphi version with `-Toolchain` always fails. Measured end-to-end on a machine

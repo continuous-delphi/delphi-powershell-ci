@@ -22,15 +22,9 @@ function Invoke-TestBuild {
         $TestProjectFile = [System.IO.Path]::ChangeExtension($TestProjectFile, $expectedExt)
     }
 
-    $buildSystem = if ($BuildEngine -eq 'DCCBuild') { 'DCC' } else { 'MSBuild' }
-
-    $inspectArgs = if ($Toolchain -eq 'Latest') {
-        @('-DetectLatest', '-Platform', $Platform, '-BuildSystem', $buildSystem)
-    }
-    else {
-        @('-Locate', '-Name', $Toolchain, '-Platform', $Platform, '-BuildSystem', $buildSystem)
-    }
-
+    # Toolchain resolution is Invoke-BuildPipeline's job; this function used to
+    # carry its own copy of the inspect argument list, and both copies were wrong
+    # for a pinned version (#30).
     $buildArgs = [System.Collections.Generic.List[string]]@(
         '-ProjectFile', $TestProjectFile,
         '-Platform',    $Platform,
@@ -43,5 +37,5 @@ function Invoke-TestBuild {
         $buildArgs.Add($d)
     }
 
-    return Invoke-BuildPipeline -InspectArgs $inspectArgs -BuildArgs $buildArgs.ToArray() -Engine $BuildEngine
+    return Invoke-BuildPipeline -Toolchain $Toolchain -Platform $Platform -BuildArgs $buildArgs.ToArray() -Engine $BuildEngine
 }
