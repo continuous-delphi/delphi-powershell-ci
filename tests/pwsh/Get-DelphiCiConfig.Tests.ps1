@@ -1363,6 +1363,116 @@ Describe 'Get-DelphiCiConfig' {
 
     }
 
+    Context 'build validation errors name the scope they came from (#33)' {
+
+        # Build is validated TWICE -- action defaults, then each resolved job (#24) -- and
+        # the messages used to be identical for both. Fixing one of several offending
+        # scopes therefore produced byte-identical output, so a partial fix was
+        # indistinguishable from no fix, and with two build jobs nothing said which.
+
+        BeforeAll {
+            # A gate at the action level, inherited by a job that sets its own bad
+            # verbosity: the shape that makes the action-level fix insufficient.
+            $script:GateShape = @{
+                pipeline = @(@{
+                    action        = 'Build'
+                    verbosity     = 'minimal'
+                    failOnWarning = $true
+                    jobs          = @(@{ name = 'Main App'; projectFile = 'a.dproj'; verbosity = 'minimal' })
+                })
+            }
+        }
+
+        It 'names the action defaults when the action level is at fault' {
+            $cfgFile = Join-Path $TestDrive 'scope-action.json'
+            Set-Content -LiteralPath $cfgFile -Value ($script:GateShape | ConvertTo-Json -Depth 6)
+
+            $err = { Get-DelphiCiConfig -ConfigFile $cfgFile } | Should -Throw -PassThru
+            $err.Exception.Message | Should -BeLike '*in the Build action defaults*'
+        }
+
+        It 'names the job when only the job is at fault' {
+            # Action corrected, job still carrying 'minimal' -- step 2 of the #33 sequence.
+            $shape = $script:GateShape | ConvertTo-Json -Depth 6 | ConvertFrom-Json
+            $shape.pipeline[0].verbosity = 'normal'
+            $cfgFile = Join-Path $TestDrive 'scope-job.json'
+            Set-Content -LiteralPath $cfgFile -Value ($shape | ConvertTo-Json -Depth 6)
+
+            $err = { Get-DelphiCiConfig -ConfigFile $cfgFile } | Should -Throw -PassThru
+            $err.Exception.Message | Should -BeLike "*in Build job 'Main App'*"
+        }
+
+        It 'produces a DIFFERENT message once the action-level fault is fixed' {
+            # The actual defect: these two were byte-identical, so re-running after a
+            # partial fix told the user nothing had changed when 3 faults had become 1.
+            $before = Join-Path $TestDrive 'diff-before.json'
+            Set-Content -LiteralPath $before -Value ($script:GateShape | ConvertTo-Json -Depth 6)
+
+            $shape = $script:GateShape | ConvertTo-Json -Depth 6 | ConvertFrom-Json
+            $shape.pipeline[0].verbosity = 'normal'
+            $after = Join-Path $TestDrive 'diff-after.json'
+            Set-Content -LiteralPath $after -Value ($shape | ConvertTo-Json -Depth 6)
+
+            $m1 = ({ Get-DelphiCiConfig -ConfigFile $before } | Should -Throw -PassThru).Exception.Message
+            $m2 = ({ Get-DelphiCiConfig -ConfigFile $after  } | Should -Throw -PassThru).Exception.Message
+
+            $m2 | Should -Not -Be $m1 -Because 'a partial fix must be visible in the error, or it reads as no fix at all'
+        }
+
+        It 'reproduces the #33 sequence against the real example file' {
+            # The criterion asks for the #32 example's pre-fix content specifically, since
+            # that is the exact sequence that misled a reviewer on the ticket.
+            $example = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..' 'examples' 'delphi-ci.json'))
+            $shipped = Get-Content -LiteralPath $example -Raw
+
+            # Re-break it the way #32 found it. A perturbation that silently no-ops would
+            # leave this test asserting against a VALID file, so prove it changed.
+            $broken = $shipped -replace '"verbosity": "normal"', '"verbosity": "minimal"'
+            $broken | Should -Not -Be $shipped -Because 'the perturbation must actually re-break the example, or this test proves nothing'
+
+            $brokenFile = Join-Path $TestDrive 'example-broken.json'
+            Set-Content -LiteralPath $brokenFile -Value $broken -NoNewline
+            $m1 = ({ Get-DelphiCiConfig -ConfigFile $brokenFile } | Should -Throw -PassThru).Exception.Message
+            $m1 | Should -BeLike '*in the Build action defaults*'
+
+            # Now fix ONLY the action level, exactly as the first fix attempt did.
+            $actionOnly = $broken -replace '("defines": \["RELEASE_MODE"\],\r?\n\s*"verbosity": )"minimal"', '$1"normal"'
+            $actionOnly | Should -Not -Be $broken -Because 'the action-level correction must actually apply'
+
+            $actionOnlyFile = Join-Path $TestDrive 'example-action-only.json'
+            Set-Content -LiteralPath $actionOnlyFile -Value $actionOnly -NoNewline
+            $m2 = ({ Get-DelphiCiConfig -ConfigFile $actionOnlyFile } | Should -Throw -PassThru).Exception.Message
+            $m2 | Should -BeLike "*in Build job 'Main App'*" -Because 'the remaining fault is the job, and the message must say so'
+        }
+
+        It 'falls back to the job position when a job has no name' {
+            # 'name' is optional, so the label must not degrade to empty quotes -- which
+            # would name nothing while looking like it had named something.
+            $cfgFile = Join-Path $TestDrive 'scope-unnamed.json'
+            Set-Content -LiteralPath $cfgFile -Value (@{
+                pipeline = @(@{ action = 'Build'; failOnWarning = $true
+                                jobs = @(@{ projectFile = 'a.dproj' }, @{ projectFile = 'b.dproj'; verbosity = 'minimal' }) })
+            } | ConvertTo-Json -Depth 6)
+
+            $err = { Get-DelphiCiConfig -ConfigFile $cfgFile } | Should -Throw -PassThru
+            $err.Exception.Message | Should -BeLike '*in Build job #2 (unnamed)*' -Because 'the second job is the offender and its position identifies it'
+            $err.Exception.Message | Should -Not -BeLike "*job ''*" -Because 'an empty quoted name names nothing'
+        }
+
+        It 'carries the scope on the <Case> message too, not just the gate pairing' -ForEach @(
+            @{ Case = 'engine';        Job = @{ name = 'Tests';    projectFile = 'a.dproj'; engine = 'Turbo' };         Expect = "*Invalid build engine 'Turbo' in Build job 'Tests'*" }
+            @{ Case = 'target';        Job = @{ name = 'Tests';    projectFile = 'a.dproj'; target = 'Publish' };       Expect = "*Invalid build target 'Publish' in Build job 'Tests'*" }
+            @{ Case = 'quoted gate';   Job = @{ name = 'Main App'; projectFile = 'a.dproj'; failOnWarning = 'false' };  Expect = "*Invalid build failOnWarning 'false' in Build job 'Main App'*" }
+        ) {
+            $cfgFile = Join-Path $TestDrive "scope-$($Case -replace '\s', '-').json"
+            Set-Content -LiteralPath $cfgFile -Value (@{ pipeline = @(@{ action = 'Build'; jobs = @($Job) }) } | ConvertTo-Json -Depth 6)
+
+            $err = { Get-DelphiCiConfig -ConfigFile $cfgFile } | Should -Throw -PassThru
+            $err.Exception.Message | Should -BeLike $Expect
+        }
+
+    }
+
     Context 'the shipped example configs actually resolve (#32)' {
 
         # SCHEMA-VALID IS NOT RESOLVABLE, and examples/delphi-ci.json proved it: it passed

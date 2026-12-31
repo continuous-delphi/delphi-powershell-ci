@@ -3,6 +3,27 @@
 All notable changes to this project will be documented in this file.
 
 ---
+## [0.4.40]
+- Build validation errors now name the scope they came from (#33, Part A). Build is
+  the only action validated twice -- once on the action defaults, then again on each
+  resolved job (#24) -- and both produced identical text, so fixing one of several
+  offending scopes gave a byte-identical error and a partial fix was
+  indistinguishable from no fix. With two build jobs, nothing said which was at
+  fault. `Assert-BuildConfig` takes an optional `-Scope` label that is woven into
+  every message it throws:
+
+      Invalid build configuration in the Build action defaults: failOnWarning/...
+      Invalid build configuration in Build job 'Main App': failOnWarning/...
+
+  An unnamed job falls back to its 1-based position (`Build job #2 (unnamed)`)
+  rather than printing an empty pair of quotes, which would name nothing while
+  looking like it had. The engine, verbosity, target and quoted-boolean-gate
+  messages carry the scope too. Omitting `-Scope` leaves the text exactly as it was,
+  so the function is still usable on its own, and the other `Assert-*Config`
+  validators are unchanged -- they only ever see one scope per action, so the
+  ambiguity this fixes does not arise for them.
+
+---
 ## [0.4.39]
 - Fix `examples/delphi-ci.json`, which could not be resolved at all (#32).
   `Invoke-DelphiCi -ConfigFile ./examples/delphi-ci.json` -- the command CLAUDE.md

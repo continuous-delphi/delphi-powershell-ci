@@ -1483,3 +1483,184 @@ Acceptance criteria:
       gate can actually read
 - [ ] Any OTHER shipped example config under `examples/` is covered by the same
       test, so the next one added cannot be born broken
+
+---
+Title: Assert-BuildConfig names neither the scope nor the job, and stops at the first fault, so a partial fix looks like no fix
+Issue: #33
+Status: closed
+Labels: enhancement
+Body:
+Fixing one of several offending scopes produces a BYTE-IDENTICAL error message, so
+there is no signal that anything improved or where the remaining fault is. MEASURED
+against `examples/delphi-ci.json` as #32 found it, resolving through
+`Get-DelphiCiConfig`:
+
+    the file as #32 found it   -> Invalid build configuration: failOnWarning/failOnHint
+                                  cannot be used with verbosity 'minimal'. Under MSBuild
+                                  that verbosity suppresses what the counts are read
+                                  from ...
+
+    after fixing the ACTION    -> Invalid build configuration: failOnWarning/failOnHint
+                                  cannot be used with verbosity 'minimal'. Under MSBuild
+                                  that verbosity suppresses what the counts are read
+                                  from ...
+
+Identical, while the number of offending scopes went from 3 to 1. The same text also
+cannot say WHICH of the two build jobs is at fault.
+
+## Two separate causes
+
+1. **The validator does not know what it is validating.** `Assert-BuildConfig` takes a
+   single flattened `[hashtable]$Config`. `Resolve-DelphiCiConfig` calls it once for the
+   action defaults (`Assert-BuildConfig $actionDefaults`) and once per resolved job
+   (`Assert-BuildConfig $resolved`), by which point the layers are already merged flat.
+   It has no label to print and no record of which layer supplied the offending value.
+
+2. **It throws on the first fault.** Validation sits inside the pipeline loop and throws
+   immediately, so three bad scopes are reported as one.
+
+## Why this is not cosmetic
+
+The example's second build job inherits BOTH halves of the offending pair:
+
+```json
+{ "name": "Tests", "projectFile": "tests/MyApp.Tests.dproj",
+  "platform": "Win32", "configuration": "Debug", "defines": ["CI", "TESTING"] }
+```
+
+It mentions neither `verbosity` nor `failOnWarning`. So a user hunting the fault greps
+their JSON for "minimal", finds the two literal occurrences, fixes those, and the third
+fault vanishes invisibly. Fix only `Main App` instead and the `Tests` job stays broken
+with nothing in its own block to explain why. A flat message cannot help with that; the
+layer the value came from is the missing information.
+
+## Part A -- name the scope (small, recommended first)
+
+Pass the validator a label describing the scope under validation, so the messages differ:
+
+    Invalid build configuration in the Build action defaults: failOnWarning/failOnHint ...
+    Invalid build configuration in build job 'Main App': failOnWarning/failOnHint ...
+
+The job name is already in scope at the call site -- `$resolved['name']` is assigned
+immediately before `Assert-BuildConfig $resolved` -- so this is plumbing, not new logic.
+Blast radius is one assertion: `Get-DelphiCiConfig.Tests.ps1` matches
+`'*failOnWarning/failOnHint cannot be used with verbosity*'`, which still matches with a
+prefix added. The sibling gate tests assert a bare `Should -Throw`.
+
+## Part B -- report every fault at once (larger, optional)
+
+    Invalid build configuration: failOnWarning/failOnHint cannot be used with verbosity
+    'minimal' in 3 places:
+      - the Build action defaults   (verbosity set here)
+      - build job 'Main App'        (verbosity set here, gate inherited from the action)
+      - build job 'Tests'           (verbosity AND gate both inherited from the action)
+    Under MSBuild that verbosity suppresses what the counts are read from ...
+
+This is the more invasive half: validation currently throws inside the resolution loop,
+so collecting all faults means accumulating and throwing after it, which changes how
+EVERY `Assert-*Config` reports rather than build alone. Worth doing only if Part A turns
+out to be insufficient in practice.
+
+Reporting which LAYER supplied each value (the parenthesised notes above) is the part
+that actually addresses the inherited-value case, and is the only reason Part B is worth
+more than Part A.
+
+## Provenance
+
+Raised by a reviewer's independent reproduction on #32
+(https://github.com/continuous-delphi/delphi-powershell-ci/issues/32), which proposed a
+standalone static checker for the same contract. That shape was declined deliberately: a
+second implementation of `Assert-BuildConfig`'s cross-field rules in another language is
+the two-sources-of-truth problem #25 exists to police, and the copy that falls behind is
+always the one that still looks like it works. The diagnostic value belongs inside the
+resolver, which is the single source of truth for these rules.
+
+Acceptance criteria:
+- [ ] A gate/verbosity failure in the Build ACTION defaults and the same failure in a
+      named build JOB produce DIFFERENT messages, each naming its scope
+- [ ] The job message contains the job's `name`, and a job with an empty name still
+      produces an unambiguous message rather than an empty quoted string
+- [ ] Fixing the action-level value on a config whose job also offends produces a
+      message naming the JOB -- asserted with the #32 example's pre-fix content as the
+      fixture, since that is the exact sequence that misled a reviewer
+- [ ] The existing `'*failOnWarning/failOnHint cannot be used with verbosity*'`
+      assertion still passes unchanged, proving the prefix did not break callers
+- [ ] Decide explicitly whether Part B is in scope; if deferred, it stays recorded in an
+      OPEN ticket rather than only in this closed one
+- [ ] Every new assertion is verified to FAIL before the change (perturb, do not reason
+      -- see docs/session-memory.md)
+
+---
+Title: Build validation errors name the scope but not which LAYER supplied the offending value, which is the case inheritance makes hardest
+Issue: #34
+Labels: enhancement
+Body:
+Follow-up to #33, whose Part A shipped in 0.4.40. A build validation error now names
+the scope it came from:
+
+    Invalid build configuration in Build job 'Main App': failOnWarning/failOnHint
+    cannot be used with verbosity 'minimal'. ...
+
+What it still does not say is WHERE either value came from. That is fine when the job
+sets the offending value itself, and unhelpful exactly when it does not.
+
+## The case Part A does not reach
+
+The second build job in `examples/delphi-ci.json` inherits BOTH halves of the
+offending pair:
+
+```json
+{ "name": "Tests", "projectFile": "tests/MyApp.Tests.dproj",
+  "platform": "Win32", "configuration": "Debug", "defines": ["CI", "TESTING"] }
+```
+
+It mentions neither `verbosity` nor `failOnWarning`. Told only "in Build job 'Tests'",
+a reader opens that block, finds neither key, and has nothing to act on. The values
+came from the action entry (and could equally have come from the JSON `defaults`
+section, or -- since 0.4.38 -- from a CLI parameter, which is not in the file at all).
+
+MEASURED on the pre-fix example: 3 offending scopes, and for one of them neither
+offending key appears anywhere in its own JSON block.
+
+## What would help
+
+Report the originating layer per value, e.g.
+
+    Invalid build configuration in Build job 'Tests': failOnWarning/failOnHint cannot
+    be used with verbosity 'minimal'.
+      verbosity     'minimal' <- inherited from the Build action entry
+      failOnWarning true      <- inherited from the Build action entry
+
+The hard part is that `Assert-BuildConfig` receives a FLATTENED hashtable;
+`Merge-ActionConfig` discards provenance as it merges. Supplying this means tracking,
+per key, which layer last wrote it -- a parallel provenance map threaded through the
+merge, or a merge that records it. That is a real change to the resolver's core data
+structure and should not be undertaken for error messages alone unless it is cheap or
+has a second consumer.
+
+Note a plausible second consumer exists: `Get-DelphiCiConfig` is the command for
+inspecting a resolved pipeline, and "which layer set this?" is the obvious next
+question a user has of its output -- especially now that the CLI layer outranks the
+file (#31) and a resolved value may have no corresponding line in the JSON at all.
+
+## Also deferred from #33
+
+Reporting ALL offending scopes in one throw instead of stopping at the first.
+Validation currently throws inside the resolution loop, so aggregating means
+accumulating and throwing after it, which changes how every `Assert-*Config` reports
+rather than build alone. Part A makes each scope individually identifiable on
+successive runs, so this is a convenience; file it here rather than in the closed #33
+so it stays findable.
+
+Acceptance criteria (only if taken up -- see the cost note above):
+- [ ] A build validation error for an INHERITED value names the layer it came from
+      (JSON defaults, action entry, job, or CLI parameter)
+- [ ] The `Tests` job from the #32 example's pre-fix content is the fixture, since it
+      is the case where neither offending key appears in the job's own block
+- [ ] A CLI-supplied value is reported as coming from the command line, not from the
+      file, since 0.4.38 made that possible and the file will not contain it
+- [ ] Whether provenance is also surfaced on `Get-DelphiCiConfig` output is decided
+      explicitly, not left implicit
+- [ ] Decide explicitly whether to aggregate all offending scopes into one throw
+- [ ] Every new assertion is verified to FAIL before the change (perturb, do not
+      reason -- see docs/session-memory.md)

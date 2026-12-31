@@ -507,7 +507,7 @@ function Resolve-DelphiCiConfig {
         # Validate action defaults for known action types
         switch ($actionType) {
             'clean'    { Assert-CleanConfig    $actionDefaults }
-            'build'    { Assert-BuildConfig    $actionDefaults }
+            'build'    { Assert-BuildConfig    $actionDefaults -Scope "the $actionName action defaults" }
             'incver'   { Assert-IncVerConfig   $actionDefaults }
             'copy'     { Assert-CopyConfig     $actionDefaults }
             'compress' { Assert-CompressConfig $actionDefaults }
@@ -525,13 +525,24 @@ function Resolve-DelphiCiConfig {
         }
 
         $resolvedJobs = [System.Collections.Generic.List[object]]::new()
+        $jobIndex     = 0
         foreach ($rawJob in $rawJobs) {
+            $jobIndex++
             $jobLayer = ConvertTo-Hashtable $rawJob
             # Remove 'name' from the merge layer -- it's metadata, not config
             $jobName = ''
             if ($jobLayer.ContainsKey('name')) {
                 $jobName = $jobLayer['name']
                 $jobLayer.Remove('name')
+            }
+
+            # How this job is referred to in a validation error (#33). 'name' is optional,
+            # so an unnamed job falls back to its 1-based position rather than printing an
+            # empty pair of quotes -- which would name nothing while looking like it had.
+            $jobLabel = if ([string]::IsNullOrWhiteSpace($jobName)) {
+                "$actionName job #$jobIndex (unnamed)"
+            } else {
+                "$actionName job '$jobName'"
             }
 
             $resolved = Merge-ActionConfig -Base $actionDefaults -Layer $jobLayer
@@ -556,7 +567,10 @@ function Resolve-DelphiCiConfig {
                 # value overrides the action's, so validating one scope leaves the other able to
                 # carry anything -- which for the diagnostic gates means a quoted "false" reading as
                 # off while gating every build. engine/verbosity/target gain the same coverage.
-                Assert-BuildConfig $resolved
+                #
+                # -Scope is what distinguishes this throw from the action-level one above (#33);
+                # without it both scopes produced the same text and a partial fix looked like none.
+                Assert-BuildConfig $resolved -Scope $jobLabel
             }
 
             $resolvedJobs.Add($resolved)
@@ -769,21 +783,43 @@ function Assert-BuildConfig {
     <#
     .SYNOPSIS
         Validates enum-like fields in a resolved build configuration.
+
+    .PARAMETER Scope
+        Describes WHICH scope is being validated, e.g. 'the Build action defaults' or
+        "Build job 'Main App'", and is woven into every message this function throws.
+
+        Build is the only action validated TWICE -- once on the action defaults and again
+        on each resolved job (#24) -- so it is the only one where an error is ambiguous
+        about where to look. The other Assert-*Config functions see exactly one scope per
+        action and need no label, which is why this parameter is not part of the uniform
+        dispatch signature (see Assert-CopyConfig).
+
+        Without it, fixing one of several offending scopes produced a BYTE-IDENTICAL
+        error, so a partial fix was indistinguishable from no fix at all and the message
+        named neither the scope nor which of several build jobs was at fault (#33).
+
+        Optional: omitted, the messages read exactly as they did before, so the function
+        remains usable on its own.
     #>
-    param([hashtable]$Config)
+    param(
+        [hashtable]$Config,
+        [string]$Scope = ''
+    )
 
     $validEngines     = @('MSBuild', 'DCCBuild')
     $validVerbosities = @('quiet', 'minimal', 'normal', 'detailed', 'diagnostic')
     $validTargets     = @('Build', 'Clean', 'Rebuild')
 
+    $where = if ([string]::IsNullOrWhiteSpace($Scope)) { '' } else { " in $Scope" }
+
     if ($Config.ContainsKey('engine') -and $Config['engine'] -notin $validEngines) {
-        throw "Invalid build engine '$($Config['engine'])'. Valid values: $($validEngines -join ', ')"
+        throw "Invalid build engine '$($Config['engine'])'$where. Valid values: $($validEngines -join ', ')"
     }
     if ($Config.ContainsKey('verbosity') -and $Config['verbosity'] -notin $validVerbosities) {
-        throw "Invalid build verbosity '$($Config['verbosity'])'. Valid values: $($validVerbosities -join ', ')"
+        throw "Invalid build verbosity '$($Config['verbosity'])'$where. Valid values: $($validVerbosities -join ', ')"
     }
     if ($Config.ContainsKey('target') -and $Config['target'] -notin $validTargets) {
-        throw "Invalid build target '$($Config['target'])'. Valid values: $($validTargets -join ', ')"
+        throw "Invalid build target '$($Config['target'])'$where. Valid values: $($validTargets -join ', ')"
     }
 
     # The diagnostic gates are validated as REAL booleans (#24). PowerShell's [bool] cast makes any
@@ -794,7 +830,7 @@ function Assert-BuildConfig {
     foreach ($gateKey in @('failOnWarning', 'failOnHint')) {
         if (-not $Config.ContainsKey($gateKey)) { continue }
         if ($Config[$gateKey] -isnot [bool]) {
-            throw "Invalid build $gateKey '$($Config[$gateKey])'. Expected a boolean (true or false), unquoted in JSON -- a quoted string is not a boolean and would read as off while gating every build."
+            throw "Invalid build $gateKey '$($Config[$gateKey])'$where. Expected a boolean (true or false), unquoted in JSON -- a quoted string is not a boolean and would read as off while gating every build."
         }
     }
 
@@ -817,7 +853,7 @@ function Assert-BuildConfig {
                 ($Config.ContainsKey('failOnHint')    -and $Config['failOnHint']))
     if ($gatesOn -and $Config.ContainsKey('verbosity') -and $Config['verbosity'] -in @('quiet', 'minimal')) {
         $engineName = if ($Config.ContainsKey('engine')) { $Config['engine'] } else { 'MSBuild' }
-        throw ("Invalid build configuration: failOnWarning/failOnHint cannot be used with verbosity '$($Config['verbosity'])'. " +
+        throw ("Invalid build configuration$where" + ": failOnWarning/failOnHint cannot be used with verbosity '$($Config['verbosity'])'. " +
                "Under $engineName that verbosity suppresses what the counts are read from (msbuild omits its 'N Warning(s)' " +
                "summary below 'normal'; dcc 'quiet' passes -Q), so the gate would report 0 while the diagnostics sit in the " +
                "build log. Use 'normal' or higher, or turn the gate off.")
