@@ -13,6 +13,15 @@ function Merge-ActionConfig {
 
         The base hashtable defines the canonical types -- if a key has an
         array value in the base, any child value for that key is appended.
+
+        -ReplaceArrays turns the append off for the whole layer: every key
+        assigns. It exists for the CLI layer (#31), which is applied LAST and
+        whose every value means "use this, not what the config said". Append
+        semantics are a config-authoring convenience -- a job extending the
+        action's exclude list -- and are wrong for a command line: without this
+        a scalar `-Platform Win32` lands on a matrix job holding
+        @('Win32','Win64') and appends to it, and an array `-FormatPath src`
+        would have to re-derive the `!` suffix at every call site.
     #>
     [CmdletBinding()]
     [OutputType([hashtable])]
@@ -22,7 +31,9 @@ function Merge-ActionConfig {
 
         [Parameter(Mandatory)]
         [AllowNull()]
-        [hashtable]$Layer
+        [hashtable]$Layer,
+
+        [switch]$ReplaceArrays
     )
 
     $result = $Base.Clone()
@@ -40,7 +51,7 @@ function Merge-ActionConfig {
         }
 
         # If base has an array for this key, append
-        if ($result.ContainsKey($key) -and $result[$key] -is [array]) {
+        if (-not $ReplaceArrays -and $result.ContainsKey($key) -and $result[$key] -is [array]) {
             $result[$key] = @($result[$key]) + @($value)
             continue
         }

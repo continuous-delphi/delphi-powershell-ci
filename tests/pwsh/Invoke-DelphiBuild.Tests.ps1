@@ -464,6 +464,18 @@ InModuleScope 'Delphi.PowerShell.CI' {
                     Should -Throw -ExpectedMessage '*NoConfig*DCCBuild*'
             }
 
+            It 'still has DCCBuild treat -Configuration as a define rather than a config-group selection' {
+                # PINS THE $Configuration COMMENT in Invoke-DelphiBuild.ps1. That parameter is
+                # the one engine difference the wrapper does NOT reject -- both tools accept it,
+                # they just disagree on what it DOES -- so a comment is the only thing carrying
+                # the difference, and nothing else would notice it going stale. Bundled tools are
+                # refreshed wholesale (cf. the delphi-inspect v1.5.0 refresh), so a dccbuild that
+                # grew real .dproj configuration support would silently make that comment a lie.
+                $dccSource = Get-Content -LiteralPath (Join-Path $script:BundledToolsDir 'delphi-dccbuild.ps1') -Raw
+                $dccSource | Should -Not -BeNullOrEmpty -Because 'the bundled DCC tool must be readable for this assertion to mean anything'
+                $dccSource | Should -Match '\$dccArgs\s*\+=\s*"-D\$\(\$Config\.ToUpper\(\)\)"' -Because 'delphi-dccbuild.ps1 forwards -Config as an uppercased -D<CONFIG> define and nothing else; if that changed, re-read the $Configuration comment in Invoke-DelphiBuild.ps1'
+            }
+
         }
 
         Context 'verbosity mapping per engine' {

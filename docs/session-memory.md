@@ -529,6 +529,64 @@ that never ran is distinguishable from one that saw an empty value. See
 [[a-mocks-script-block-cannot-see-a-test-helpers-parameters]] for the related
 scoping rule.
 
+## The CLI override layer is the TOP layer, and it replaces arrays
+
+_Type: project. Recorded 2026-12-30 (during #31)._
+
+`Resolve-DelphiCiConfig` resolves each job as:
+
+    built-in defaults > JSON defaults > action-level > job-level > **CLI**
+
+The CLI layer is NOT merged where it is built. The `$<action>CliLayer` hashtables
+are collected into `$cliLayers`, keyed by action type, and applied twice in the
+per-entry loop: once onto `$actionDefaults` (so the no-jobs dispatch path and the
+`Assert-*Config` call see it) and again onto each `$resolved` job, because the job
+layer merges over `$actionDefaults` and would otherwise win.
+
+Both applications pass `-ReplaceArrays`. That switch exists for exactly this
+caller: without it a scalar `-Platform Win32` lands on a matrix job holding
+`@('Win32','Win64')` and `Merge-ActionConfig` APPENDS to it, giving
+`@('Win32','Win64','Win32')`. Append is right between config layers and wrong for
+a command line.
+
+**Why:** it was the other way round until 0.4.38 -- the CLI layer was folded into
+`$effectiveDefaults`, i.e. the bottom-but-one layer -- so `-FormatCheck $true`
+against a config carrying `"check": false` was a silent no-op, as was every other
+prefixed parameter on every action. Two things make the old shape easy to
+reintroduce: the CLI layers are built ~250 lines above where they are now
+consumed, and the `key!` suffix on CLI array overrides LOOKS like it already
+guarantees replacement. It does not; it only replaces within the layer it is
+merged into, and the next layer up appends to the array it produced.
+
+**How to apply:** when adding a CLI parameter, add it to its action's
+`$<action>CliLayer` and nothing else -- the two applications are generic. Do not
+re-merge a CLI layer into `$effectiveDefaults`. Three traps measured during #31:
+
+1. **`ConvertTo-ActionLayer` drops a key named `action`**, because that is the
+   pipeline entry's own discriminator. So Codesign's `action` field (Sign/Verify)
+   is unrepresentable at the ACTION level and can only be set per job. A test
+   asserting `-CodesignAction` beats an action-level value cannot be written; the
+   #31 suite uses `signToolPath` instead. For the same reason `-CodesignEngine`
+   is untestable as an override -- `AzureTrustedSigning` is the only value
+   `Assert-CodesignConfig` accepts, so there is no second VALID value to lose to.
+2. **A script-scope variable set at discovery is `$null` inside an `It`.** The
+   `-ForEach` case table for the per-action tests lives at file scope and is
+   consumed at discovery, but a test that wants to assert something ABOUT the
+   table (an anti-vacuity count, a coverage check) cannot read it back -- it
+   fails with "You cannot call a method on a null-valued expression", which reads
+   like a data bug rather than a phase bug. Thread what the assertion needs
+   through `-ForEach` on that `It` as well. `Schema.Tests.ps1` threads everything
+   the same way, which is why it never hits this. See
+   [[a-mocks-script-block-cannot-see-a-test-helpers-parameters]].
+3. **`Get-DelphiCiConfig` drifts behind `Invoke-DelphiCi`.** It carries a
+   duplicate of the same ~95-line `$PSBoundParameters` collection, and #29 added
+   the Test action to `Invoke-DelphiCi` and `tools/delphi-ci.ps1` but not to it --
+   so the command that exists to SHOW a resolved pipeline silently ignored every
+   `-Test*` parameter for a release. Nothing cross-checks the two parameter
+   blocks; the gap only surfaced because a #31 test needed `-TestTimeoutSeconds`.
+   When adding a CLI parameter, edit all three surfaces and consider whether a
+   test should assert the sets match.
+
 ## delphi-inspect's -Locate takes neither -Platform nor -BuildSystem, and puts rootDir one level up
 
 **What:** `-Locate` is its own parameter set in `delphi-inspect.ps1`. `-Platform` and

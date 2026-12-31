@@ -6,6 +6,65 @@ BeforeAll {
     Import-Module ([System.IO.Path]::GetFullPath($modulePath)) -Force
 }
 
+# -----------------------------------------------------------------------------
+# #31: the CLI layer is the TOP layer. One case per action that builds a CLI
+# layer, each setting the SAME key at BOTH the action level and the job level so
+# the CLI value has to beat both -- the old order lost to either one.
+#
+# Declared at script scope because -ForEach data is consumed at DISCOVERY time;
+# the config files themselves are written inside each It, at run time.
+# -----------------------------------------------------------------------------
+$cliTopLayerCases = @(
+    @{ Case = '-CleanCheck';              Action = 'Clean';     Key = 'check';          Expected = $true
+       Props = @{ check = $false };       JobProps = @{ name = 'clean job'; check = $false }
+       Cli   = @{ CleanCheck = $true } }
+
+    @{ Case = '-BuildVerbosity';          Action = 'Build';     Key = 'verbosity';      Expected = 'detailed'
+       Props = @{ verbosity = 'quiet' };  JobProps = @{ name = 'build job'; projectFile = 'a.dproj'; verbosity = 'quiet' }
+       Cli   = @{ BuildVerbosity = 'detailed' } }
+
+    @{ Case = '-RunTimeoutSeconds';       Action = 'Run';       Key = 'timeoutSeconds'; Expected = 42
+       Props = @{ timeoutSeconds = 5 };   JobProps = @{ name = 'run job'; execute = 'app.exe'; timeoutSeconds = 5 }
+       Cli   = @{ RunTimeoutSeconds = 42 } }
+
+    @{ Case = '-IncVerPart';              Action = 'IncVer';    Key = 'part';           Expected = 'minor'
+       Props = @{ part = 'patch' };       JobProps = @{ name = 'incver job'; file = 'version.rc'; part = 'patch' }
+       Cli   = @{ IncVerPart = 'minor' } }
+
+    @{ Case = '-CopyFlatten';             Action = 'Copy';      Key = 'flatten';        Expected = $true
+       Props = @{ flatten = $false };     JobProps = @{ name = 'copy job'; source = 'bin'; destination = 'dist'; flatten = $false }
+       Cli   = @{ CopyFlatten = $true } }
+
+    @{ Case = '-CompressChecksum';        Action = 'Compress';  Key = 'checksum';       Expected = $true
+       Props = @{ checksum = $false };    JobProps = @{ name = 'zip job'; source = 'dist'; destination = 'out.zip'; checksum = $false }
+       Cli   = @{ CompressChecksum = $true } }
+
+    @{ Case = '-CoverageThreshold';       Action = 'Coverage';  Key = 'threshold';      Expected = 85
+       Props = @{ threshold = 10 };       JobProps = @{ name = 'cov job'; execute = 't.exe'; mapFile = 't.map'; threshold = 10 }
+       Cli   = @{ CoverageThreshold = 85 } }
+
+    @{ Case = '-CallGraphEngine';         Action = 'CallGraph'; Key = 'engine';         Expected = 'PasDoc'
+       Props = @{ engine = 'radCallGraph' }
+       JobProps = @{ name = 'cg job'; projectFile = 'a.dproj'; engine = 'radCallGraph' }
+       Cli   = @{ CallGraphEngine = 'PasDoc' } }
+
+    # Codesign is asserted through signToolPath rather than the -CodesignEngine the
+    # ticket named: AzureTrustedSigning is the only value Assert-CodesignConfig
+    # accepts, so there is no second VALID engine for a config to lose with.
+    @{ Case = '-CodesignSignToolPath';    Action = 'Codesign';  Key = 'signToolPath';   Expected = 'C:\new\signtool.exe'
+       Props = @{ signToolPath = 'C:\old\signtool.exe' }
+       JobProps = @{ name = 'sign job'; signToolPath = 'C:\old\signtool.exe' }
+       Cli   = @{ CodesignSignToolPath = 'C:\new\signtool.exe' } }
+
+    @{ Case = '-TestTimeoutSeconds';      Action = 'Test';      Key = 'timeoutSeconds'; Expected = 900
+       Props = @{ timeoutSeconds = 30 };  JobProps = @{ name = 'test job'; execute = 't.exe'; timeoutSeconds = 30 }
+       Cli   = @{ TestTimeoutSeconds = 900 } }
+
+    @{ Case = '-FormatCheck';             Action = 'Format';    Key = 'check';          Expected = $true
+       Props = @{ check = $false };       JobProps = @{ name = 'format job'; check = $false }
+       Cli   = @{ FormatCheck = $true } }
+)
+
 Describe 'Get-DelphiCiConfig' {
 
     Context 'defaults when no arguments are supplied' {
@@ -617,6 +676,168 @@ Describe 'Get-DelphiCiConfig' {
             $config = Get-DelphiCiConfig -Steps 'Run' -Execute 'test/Win32/Debug/App.Tests.exe'
             $config.Pipeline[0].Jobs.Count | Should -Be 1
             $config.Pipeline[0].Jobs[0]['execute'] | Should -Be 'test/Win32/Debug/App.Tests.exe'
+        }
+
+    }
+
+    Context 'CLI overrides beat action- and job-level pipeline properties (#31)' {
+
+        # The reported case, both directions. Before #31 the CLI layer was merged into
+        # the DEFAULTS, so an explicit value anywhere in the pipeline entry outranked
+        # it and -FormatCheck was a silent no-op against any config that set 'check'.
+        It '-FormatCheck $true beats a false set at both the action and the job level' {
+            $cfgFile = Join-Path $TestDrive 'format-check.json'
+            Set-Content -LiteralPath $cfgFile -Value (@{
+                pipeline = @(@{ action = 'Format'; check = $false; jobs = @(@{ name = 'src'; check = $false }) })
+            } | ConvertTo-Json -Depth 6)
+
+            $config = Get-DelphiCiConfig -ConfigFile $cfgFile -FormatCheck $true
+            $config.Pipeline[0].Jobs[0]['check']  | Should -BeTrue
+            $config.Pipeline[0].Defaults['check'] | Should -BeTrue
+        }
+
+        It '-FormatCheck $false beats a true set at both the action and the job level' {
+            $cfgFile = Join-Path $TestDrive 'format-check-off.json'
+            Set-Content -LiteralPath $cfgFile -Value (@{
+                pipeline = @(@{ action = 'Format'; check = $true; jobs = @(@{ name = 'src'; check = $true }) })
+            } | ConvertTo-Json -Depth 6)
+
+            $config = Get-DelphiCiConfig -ConfigFile $cfgFile -FormatCheck $false
+            $config.Pipeline[0].Jobs[0]['check']  | Should -BeFalse
+            $config.Pipeline[0].Defaults['check'] | Should -BeFalse
+        }
+
+        It 'lets <Case> beat the same key set at the action AND job level' -ForEach $cliTopLayerCases {
+            $cfgFile = Join-Path $TestDrive 'cli-top-layer.json'
+            $entry   = @{ action = $Action } + $Props
+            $entry['jobs'] = @($JobProps)
+            Set-Content -LiteralPath $cfgFile -Value (@{ pipeline = @($entry) } | ConvertTo-Json -Depth 6)
+
+            $config = Get-DelphiCiConfig -ConfigFile $cfgFile @Cli
+            $config.Pipeline[0].Jobs[0][$Key] | Should -Be $Expected
+        }
+
+        # Anti-vacuity and drift guard. The table above is hand-written, so an action
+        # that gains CLI parameters later would otherwise be silently untested -- and a
+        # table that computed to nothing would generate zero Its and still be green.
+        #
+        # The case list is threaded through -ForEach rather than read from the script
+        # variable: -ForEach data is captured at DISCOVERY and injected into the It,
+        # whereas a plain script-scope variable set at discovery is $null by the time an
+        # It body runs (measured -- it failed with "cannot call a method on a
+        # null-valued expression" before this was threaded).
+        It 'covers every action that builds a CLI layer' -ForEach @(
+            @{ Covered   = @($cliTopLayerCases | ForEach-Object { $_.Action.ToLower() } | Sort-Object -Unique)
+               CaseCount = @($cliTopLayerCases).Count }
+        ) {
+            $resolver = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..' 'source' 'Private' 'Resolve-DelphiCiConfig.ps1'))
+            $declared = @([regex]::Matches((Get-Content -LiteralPath $resolver -Raw), "cliLayers\['([a-z]+)'\]") |
+                          ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+
+            @($declared).Count | Should -BeGreaterThan 5 -Because 'the regex must still find the resolver CLI layers; a collapse here means it stopped matching'
+            $CaseCount         | Should -Be @($declared).Count -Because 'one case per action that builds a CLI layer'
+
+            $uncovered = @($declared | Where-Object { $_ -notin $Covered })
+            $uncovered | Should -BeNullOrEmpty -Because "these actions build a CLI layer but no case asserts it beats a job-level value: $($uncovered -join ', ')"
+        }
+
+        # Arrays: the CLI layer asks for REPLACEMENT (it emits the key! suffix). That
+        # was defeated one layer up -- the job layer appends to an array base, so the
+        # CLI value and the config value both survived.
+        It '-FormatPath replaces a job-level path list instead of appending to it' {
+            $cfgFile = Join-Path $TestDrive 'format-path.json'
+            Set-Content -LiteralPath $cfgFile -Value (@{
+                pipeline = @(@{ action = 'Format'; jobs = @(@{ name = 'src'; path = @('lib') }) })
+            } | ConvertTo-Json -Depth 6)
+
+            $config = Get-DelphiCiConfig -ConfigFile $cfgFile -FormatPath 'source'
+            $config.Pipeline[0].Jobs[0]['path'] | Should -Be @('source')
+        }
+
+        It '-Defines replaces a job-level defines list instead of appending to it' {
+            $cfgFile = Join-Path $TestDrive 'build-defines.json'
+            Set-Content -LiteralPath $cfgFile -Value (@{
+                pipeline = @(@{ action = 'Build'; jobs = @(@{ name = 'app'; projectFile = 'a.dproj'; defines = @('JSON_DEF') }) })
+            } | ConvertTo-Json -Depth 6)
+
+            $config = Get-DelphiCiConfig -ConfigFile $cfgFile -Defines 'CLI_DEF'
+            $config.Pipeline[0].Jobs[0]['defines'] | Should -Be @('CLI_DEF')
+        }
+
+        # The accepted consequence of the new order, asserted so it stays a DECISION.
+        It '-Platform collapses a job-level platform matrix to the requested platform' {
+            $cfgFile = Join-Path $TestDrive 'matrix.json'
+            Set-Content -LiteralPath $cfgFile -Value (@{
+                pipeline = @(@{ action = 'Build'; jobs = @(@{ name = 'app'; projectFile = 'a.dproj'; platform = @('Win32', 'Win64') }) })
+            } | ConvertTo-Json -Depth 6)
+
+            $config = Get-DelphiCiConfig -ConfigFile $cfgFile -Platform 'Win64'
+            $config.Pipeline[0].Jobs[0]['platform'] | Should -Be @('Win64')
+        }
+
+        It 'leaves a job-level platform matrix intact when -Platform is not supplied' {
+            $cfgFile = Join-Path $TestDrive 'matrix-intact.json'
+            Set-Content -LiteralPath $cfgFile -Value (@{
+                pipeline = @(@{ action = 'Build'; jobs = @(@{ name = 'app'; projectFile = 'a.dproj'; platform = @('Win32', 'Win64') }) })
+            } | ConvertTo-Json -Depth 6)
+
+            $config = Get-DelphiCiConfig -ConfigFile $cfgFile
+            $config.Pipeline[0].Jobs[0]['platform'] | Should -Be @('Win32', 'Win64')
+        }
+
+        # The regression this change could most easily cause: a CLI layer that is
+        # applied even when nothing was bound, quietly resetting job values to defaults.
+        It 'leaves every job value untouched when no CLI parameter is supplied' {
+            $cfgFile = Join-Path $TestDrive 'untouched.json'
+            Set-Content -LiteralPath $cfgFile -Value (@{
+                pipeline = @(@{ action = 'Format'; check = $true
+                                jobs = @(@{ name = 'src'; path = @('lib'); encoding = 'utf8'; outputLevel = 'summary'; createBackups = $true }) })
+            } | ConvertTo-Json -Depth 6)
+
+            $job = (Get-DelphiCiConfig -ConfigFile $cfgFile).Pipeline[0].Jobs[0]
+            $job['check']         | Should -BeTrue
+            $job['path']          | Should -Be @('lib')
+            $job['encoding']      | Should -Be 'utf8'
+            $job['outputLevel']   | Should -Be 'summary'
+            $job['createBackups'] | Should -BeTrue
+        }
+
+        It 'does not let one action CLI parameter disturb another action job' {
+            $cfgFile = Join-Path $TestDrive 'cross-action.json'
+            Set-Content -LiteralPath $cfgFile -Value (@{
+                pipeline = @(
+                    @{ action = 'Clean';  jobs = @(@{ name = 'clean'; check = $false }) }
+                    @{ action = 'Format'; jobs = @(@{ name = 'src';   check = $false }) }
+                )
+            } | ConvertTo-Json -Depth 6)
+
+            $config = Get-DelphiCiConfig -ConfigFile $cfgFile -CleanCheck $true
+            $config.Pipeline[0].Jobs[0]['check'] | Should -BeTrue
+            $config.Pipeline[1].Jobs[0]['check'] | Should -BeFalse -Because 'only the clean action had a CLI override'
+        }
+
+        # The CLI value now reaches the job, so the validators have to see it there --
+        # otherwise the top layer becomes a way to smuggle in exactly what they refuse.
+        It 'refuses a CLI verbosity that would disarm a job-level failOnWarning gate (#24)' {
+            $cfgFile = Join-Path $TestDrive 'gate-vs-cli.json'
+            Set-Content -LiteralPath $cfgFile -Value (@{
+                pipeline = @(@{ action = 'Build'; jobs = @(@{ name = 'app'; projectFile = 'a.dproj'; failOnWarning = $true }) })
+            } | ConvertTo-Json -Depth 6)
+
+            { Get-DelphiCiConfig -ConfigFile $cfgFile -BuildVerbosity 'minimal' } |
+                Should -Throw -ExpectedMessage '*failOnWarning/failOnHint cannot be used with verbosity*'
+        }
+
+        It 'refuses a CLI engine value that the action validator rejects' {
+            # -CoverageEngine has no ValidateSet on the parameter, so the resolver's
+            # validator is the only thing between a typo and the bundled tool.
+            $cfgFile = Join-Path $TestDrive 'bad-cli-engine.json'
+            Set-Content -LiteralPath $cfgFile -Value (@{
+                pipeline = @(@{ action = 'Coverage'; jobs = @(@{ name = 'cov'; execute = 't.exe'; mapFile = 't.map' }) })
+            } | ConvertTo-Json -Depth 6)
+
+            { Get-DelphiCiConfig -ConfigFile $cfgFile -CoverageEngine 'NoSuchEngine' } |
+                Should -Throw -ExpectedMessage '*Invalid coverage engine*'
         }
 
     }

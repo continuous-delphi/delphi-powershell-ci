@@ -193,8 +193,22 @@ function Resolve-DelphiCiConfig {
     }
 
     # -------------------------------------------------------------------------
-    # Apply CLI overrides into effective defaults
+    # Collect CLI overrides into a per-action layer
+    #
+    # THESE ARE NOT MERGED HERE (#31). The CLI layer is the TOP layer, applied
+    # after the action-level and job-level layers further down:
+    #
+    #     built-in defaults -> json defaults -> action-level -> job-level -> CLI
+    #
+    # It used to be folded into $effectiveDefaults at this point, which made it
+    # the BOTTOM-but-one layer -- so any key the config stated explicitly beat
+    # anything typed on the command line, and `-FormatCheck $true` against a
+    # config carrying "check": false was a silent no-op. Only parameters actually
+    # bound by the caller reach $Overrides, so an unspecified parameter still
+    # contributes no key and changes nothing.
     # -------------------------------------------------------------------------
+    $cliLayers = @{}
+
     if ($Overrides.ContainsKey('Root') -and
         -not [string]::IsNullOrWhiteSpace($Overrides['Root'])) {
         $root = $Overrides['Root']
@@ -216,9 +230,7 @@ function Resolve-DelphiCiConfig {
         $null -ne $Overrides['CleanRecycleBin'])                                 { $cleanCliLayer['recycleBin']   = [bool]$Overrides['CleanRecycleBin'] }
     if ($Overrides.ContainsKey('CleanCheck') -and
         $null -ne $Overrides['CleanCheck'])                                      { $cleanCliLayer['check']        = [bool]$Overrides['CleanCheck'] }
-    if ($cleanCliLayer.Count -gt 0) {
-        $effectiveDefaults['clean'] = Merge-ActionConfig -Base $effectiveDefaults['clean'] -Layer $cleanCliLayer
-    }
+    if ($cleanCliLayer.Count -gt 0) { $cliLayers['clean'] = $cleanCliLayer }
 
     # Build CLI overrides
     $buildCliLayer = @{}
@@ -258,9 +270,7 @@ function Resolve-DelphiCiConfig {
         $null -ne $Overrides['BuildFailOnWarning'])                              { $buildCliLayer['failOnWarning'] = [bool]$Overrides['BuildFailOnWarning'] }
     if ($Overrides.ContainsKey('BuildFailOnHint') -and
         $null -ne $Overrides['BuildFailOnHint'])                                 { $buildCliLayer['failOnHint']   = [bool]$Overrides['BuildFailOnHint'] }
-    if ($buildCliLayer.Count -gt 0) {
-        $effectiveDefaults['build'] = Merge-ActionConfig -Base $effectiveDefaults['build'] -Layer $buildCliLayer
-    }
+    if ($buildCliLayer.Count -gt 0) { $cliLayers['build'] = $buildCliLayer }
 
     # Run CLI overrides
     $runCliLayer = @{}
@@ -268,9 +278,7 @@ function Resolve-DelphiCiConfig {
         $null -ne $Overrides['RunTimeoutSeconds'])                               { $runCliLayer['timeoutSeconds'] = [int]$Overrides['RunTimeoutSeconds'] }
     if ($Overrides.ContainsKey('RunArguments') -and
         $null -ne $Overrides['RunArguments'])                                    { $runCliLayer['arguments!']    = @($Overrides['RunArguments']) }
-    if ($runCliLayer.Count -gt 0) {
-        $effectiveDefaults['run'] = Merge-ActionConfig -Base $effectiveDefaults['run'] -Layer $runCliLayer
-    }
+    if ($runCliLayer.Count -gt 0) { $cliLayers['run'] = $runCliLayer }
 
     # IncVer CLI overrides
     $incverCliLayer = @{}
@@ -284,9 +292,7 @@ function Resolve-DelphiCiConfig {
         -not [string]::IsNullOrWhiteSpace($Overrides['IncVerPattern']))    { $incverCliLayer['pattern']    = $Overrides['IncVerPattern'] }
     if ($Overrides.ContainsKey('IncVerDateformat') -and
         -not [string]::IsNullOrWhiteSpace($Overrides['IncVerDateformat'])) { $incverCliLayer['dateformat'] = $Overrides['IncVerDateformat'] }
-    if ($incverCliLayer.Count -gt 0) {
-        $effectiveDefaults['incver'] = Merge-ActionConfig -Base $effectiveDefaults['incver'] -Layer $incverCliLayer
-    }
+    if ($incverCliLayer.Count -gt 0) { $cliLayers['incver'] = $incverCliLayer }
 
     # Copy CLI overrides
     $copyCliLayer = @{}
@@ -298,9 +304,7 @@ function Resolve-DelphiCiConfig {
         $null -ne $Overrides['CopyCreateDestination'])                   { $copyCliLayer['createDestination'] = [bool]$Overrides['CopyCreateDestination'] }
     if ($Overrides.ContainsKey('CopyChecksum') -and
         $null -ne $Overrides['CopyChecksum'])                            { $copyCliLayer['checksum']          = [bool]$Overrides['CopyChecksum'] }
-    if ($copyCliLayer.Count -gt 0) {
-        $effectiveDefaults['copy'] = Merge-ActionConfig -Base $effectiveDefaults['copy'] -Layer $copyCliLayer
-    }
+    if ($copyCliLayer.Count -gt 0) { $cliLayers['copy'] = $copyCliLayer }
 
     # Compress CLI overrides
     $compressCliLayer = @{}
@@ -308,9 +312,7 @@ function Resolve-DelphiCiConfig {
         $null -ne $Overrides['CompressOverwrite'])                       { $compressCliLayer['overwrite'] = [bool]$Overrides['CompressOverwrite'] }
     if ($Overrides.ContainsKey('CompressChecksum') -and
         $null -ne $Overrides['CompressChecksum'])                        { $compressCliLayer['checksum']  = [bool]$Overrides['CompressChecksum'] }
-    if ($compressCliLayer.Count -gt 0) {
-        $effectiveDefaults['compress'] = Merge-ActionConfig -Base $effectiveDefaults['compress'] -Layer $compressCliLayer
-    }
+    if ($compressCliLayer.Count -gt 0) { $cliLayers['compress'] = $compressCliLayer }
 
     # Coverage CLI overrides
     $coverageCliLayer = @{}
@@ -336,9 +338,7 @@ function Resolve-DelphiCiConfig {
         $null -ne $Overrides['CoverageTimeoutSeconds'])                            { $coverageCliLayer['timeoutSeconds'] = [int]$Overrides['CoverageTimeoutSeconds'] }
     if ($Overrides.ContainsKey('CoverageBadge') -and
         -not [string]::IsNullOrWhiteSpace($Overrides['CoverageBadge']))            { $coverageCliLayer['badge']          = $Overrides['CoverageBadge'] }
-    if ($coverageCliLayer.Count -gt 0) {
-        $effectiveDefaults['coverage'] = Merge-ActionConfig -Base $effectiveDefaults['coverage'] -Layer $coverageCliLayer
-    }
+    if ($coverageCliLayer.Count -gt 0) { $cliLayers['coverage'] = $coverageCliLayer }
 
     # Test CLI overrides
     $testCliLayer = @{}
@@ -366,9 +366,7 @@ function Resolve-DelphiCiConfig {
         $null -ne $Overrides['TestFailOnIgnored'])                             { $testCliLayer['failOnIgnored']  = [bool]$Overrides['TestFailOnIgnored'] }
     if ($Overrides.ContainsKey('TestAllowFailure') -and
         $null -ne $Overrides['TestAllowFailure'])                              { $testCliLayer['allowFailure']   = [bool]$Overrides['TestAllowFailure'] }
-    if ($testCliLayer.Count -gt 0) {
-        $effectiveDefaults['test'] = Merge-ActionConfig -Base $effectiveDefaults['test'] -Layer $testCliLayer
-    }
+    if ($testCliLayer.Count -gt 0) { $cliLayers['test'] = $testCliLayer }
 
     # CallGraph CLI overrides
     $callGraphCliLayer = @{}
@@ -410,9 +408,7 @@ function Resolve-DelphiCiConfig {
         $null -ne $Overrides['CallGraphEngineArguments'])                           { $callGraphCliLayer['engineArguments!'] = @($Overrides['CallGraphEngineArguments']) }
     if ($Overrides.ContainsKey('CallGraphTimeoutSeconds') -and
         $null -ne $Overrides['CallGraphTimeoutSeconds'])                            { $callGraphCliLayer['timeoutSeconds']   = [int]$Overrides['CallGraphTimeoutSeconds'] }
-    if ($callGraphCliLayer.Count -gt 0) {
-        $effectiveDefaults['callgraph'] = Merge-ActionConfig -Base $effectiveDefaults['callgraph'] -Layer $callGraphCliLayer
-    }
+    if ($callGraphCliLayer.Count -gt 0) { $cliLayers['callgraph'] = $callGraphCliLayer }
 
     # --- Codesign CLI layer ---
     $codesignCliLayer = @{}
@@ -428,9 +424,7 @@ function Resolve-DelphiCiConfig {
         -not [string]::IsNullOrWhiteSpace($Overrides['CodesignMetadataPath']))        { $codesignCliLayer['metadataPath'] = $Overrides['CodesignMetadataPath'] }
     if ($Overrides.ContainsKey('CodesignEnvFile') -and
         -not [string]::IsNullOrWhiteSpace($Overrides['CodesignEnvFile']))             { $codesignCliLayer['envFile']      = $Overrides['CodesignEnvFile'] }
-    if ($codesignCliLayer.Count -gt 0) {
-        $effectiveDefaults['codesign'] = Merge-ActionConfig -Base $effectiveDefaults['codesign'] -Layer $codesignCliLayer
-    }
+    if ($codesignCliLayer.Count -gt 0) { $cliLayers['codesign'] = $codesignCliLayer }
 
     # --- Format CLI layer ---
     $formatCliLayer = @{}
@@ -456,9 +450,7 @@ function Resolve-DelphiCiConfig {
         -not [string]::IsNullOrWhiteSpace($Overrides['FormatConfigFile']))           { $formatCliLayer['configFile']       = $Overrides['FormatConfigFile'] }
     if ($Overrides.ContainsKey('FormatCheck') -and
         $null -ne $Overrides['FormatCheck'])                                         { $formatCliLayer['check']            = [bool]$Overrides['FormatCheck'] }
-    if ($formatCliLayer.Count -gt 0) {
-        $effectiveDefaults['format'] = Merge-ActionConfig -Base $effectiveDefaults['format'] -Layer $formatCliLayer
-    }
+    if ($formatCliLayer.Count -gt 0) { $cliLayers['format'] = $formatCliLayer }
 
     # -------------------------------------------------------------------------
     # Generate pipeline from CLI params when no config file was supplied.
@@ -478,7 +470,8 @@ function Resolve-DelphiCiConfig {
     $root = [System.IO.Path]::GetFullPath($root)
 
     # -------------------------------------------------------------------------
-    # Resolve each pipeline entry: merge defaults -> action-level -> job-level
+    # Resolve each pipeline entry:
+    #   defaults -> action-level -> job-level -> CLI
     # -------------------------------------------------------------------------
     $resolvedPipeline = [System.Collections.Generic.List[object]]::new()
 
@@ -500,6 +493,16 @@ function Resolve-DelphiCiConfig {
 
         # Merge base + action-level to produce action defaults
         $actionDefaults = Merge-ActionConfig -Base $base -Layer $actionLayer
+
+        # CLI is the top layer (#31). Applied here as well as onto each resolved job
+        # because an action with no jobs is dispatched from these defaults (Clean and
+        # Format both do), and because the validation below must see the CLI value --
+        # otherwise a CLI override could introduce exactly the value the validators
+        # exist to refuse and reach the tool unchecked.
+        $cliLayer = if ($cliLayers.ContainsKey($actionType)) { $cliLayers[$actionType] } else { $null }
+        if ($null -ne $cliLayer) {
+            $actionDefaults = Merge-ActionConfig -Base $actionDefaults -Layer $cliLayer -ReplaceArrays
+        }
 
         # Validate action defaults for known action types
         switch ($actionType) {
@@ -532,6 +535,17 @@ function Resolve-DelphiCiConfig {
             }
 
             $resolved = Merge-ActionConfig -Base $actionDefaults -Layer $jobLayer
+
+            # Re-apply the CLI layer ON TOP of the job (#31). It is already in
+            # $actionDefaults, but the job layer merges over that -- so without this a
+            # job-level key would still beat the command line, which is the whole defect.
+            # It also restores the `key!` array-replacement the CLI asked for: the job
+            # layer APPENDS to an array base, so `-FormatPath source` against a job
+            # carrying "path": ["lib"] would otherwise resolve to both.
+            if ($null -ne $cliLayer) {
+                $resolved = Merge-ActionConfig -Base $resolved -Layer $cliLayer -ReplaceArrays
+            }
+
             $resolved['name'] = $jobName
 
             # Normalize platform/configuration to arrays for build jobs (matrix expansion)

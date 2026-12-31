@@ -1338,3 +1338,147 @@ Acceptance criteria:
       the README section that advertises the feature
 - [ ] A test covers the pinned path end to end, so it cannot silently rot again; it must
       fail against the current code
+---
+Title: CLI parameters are silently defeated by action- and job-level pipeline properties (-FormatCheck against a config is a no-op)
+Issue: #31
+Status: closed
+Labels: bug
+Body:
+Reported against `Invoke-DelphiCi -ConfigFile delphici-test.json -FormatCheck $true`:
+the CLI value does not override the value in the JSON config. REPRODUCED. The
+cause is the layer order in `Resolve-DelphiCiConfig`, not the Format action --
+every CLI parameter on every action behaves this way.
+
+CLI overrides are folded into `$effectiveDefaults` (Resolve-DelphiCiConfig.ps1
+lines ~197-461), and that hashtable is then used as the BASE for the action-level
+layer (`Merge-ActionConfig -Base $base -Layer $actionLayer`, ~line 502) and in turn
+for the job layer (~line 534). So anything the config states explicitly outranks
+anything typed on the command line.
+
+MEASURED, resolving a config with `-Overrides @{ FormatCheck = $true }`:
+
+    JSON shape                                            resolved check
+    ----------------------------------------------------  --------------
+    defaults.format.check = false                          True   (CLI wins)
+    pipeline[Format].check = false                         False  (CLI LOST)
+    pipeline[Format].jobs[0] with no 'check'               True   (CLI wins)
+    pipeline[Format].jobs[0].check = false                 False  (CLI LOST)
+    no 'check' anywhere                                    True   (control)
+
+This is DOCUMENTED in README.md lines 192-202 ("Action-level and job-level
+properties in the pipeline config sit above CLI overrides"), so it is working to
+spec -- but the spec makes the flag useless for the case it exists for. A config
+author who writes "check": true on the Format entry (which is exactly what the
+shipped `examples/delphi-ci.json` line 104 does) can never turn check mode off
+from the command line, and the reverse for "check": false. Nothing is printed;
+the flag is a silent no-op. The same applies to `-CleanCheck` against the example's
+Clean entry, to `-Platform` / `-Configuration` / `-BuildVerbosity` against any
+config that sets them, and to every other prefixed CLI parameter.
+
+A second manifestation of the same root cause: the `key!` array-replacement
+suffix is defeated one layer up. CLI array overrides set `path!` / `defines!` to
+force replacement into the defaults layer -- but the base then HOLDS an array, so
+`Merge-ActionConfig` APPENDS the JSON layer to it. MEASURED:
+
+    -FormatPath source  + json job "path": ["lib"]        -> [source, lib]
+    -Defines CLIDEF     + json job "defines": ["JSONDEF"] -> [CLIDEF, JSONDEF]
+
+The `!` the CLI took care to emit buys nothing once a job names the same key.
+
+The inconsistency is sharper than it first looks: CLI values that go through
+`Build-CliPipeline`'s shorthand job injection (`-ProjectFile`, `-Execute`,
+`-TestExecute`, `-CopySource`, ...) land in a JOB, the TOP layer, and always win;
+every other CLI value lands in the defaults layer and always loses. Two CLI
+parameters on the same command line therefore have opposite precedence.
+
+## Decision
+
+Apply the CLI override layer as a FINAL layer, ON TOP of the resolved job, so
+anything explicitly bound on the command line wins:
+
+    built-in defaults -> json defaults -> action-level -> job-level -> CLI
+
+Only parameters actually present in `$PSBoundParameters` reach `$overrides`, so an
+unspecified parameter still changes nothing. Array overrides must REPLACE at this
+layer (the `!` semantics), not append.
+
+Accepted consequence, to be documented rather than worked around: `-Platform Win32`
+against a matrix job "platform": ["Win32","Win64"] collapses the matrix to Win32.
+That is the reasonable reading of someone typing `-Platform Win32`, but it IS a
+behaviour change for existing configs and belongs in the CHANGELOG as one.
+
+Implementation note: the CLI layer is currently built inline per action as
+`$<action>CliLayer`, then merged and discarded. It needs to be retained per action
+type and re-applied after the job merge -- which also means the `Assert-*Config`
+validators must run on the post-CLI result, or a CLI value can reintroduce a
+combination the validators exist to refuse (e.g. `-BuildVerbosity minimal` onto a
+job carrying failOnWarning: true, which #24 refuses).
+
+Acceptance criteria:
+- [ ] `-FormatCheck $true` against a config whose Format action AND job both set
+      "check": false resolves to check = true; `-FormatCheck $false` against
+      "check": true resolves to false
+- [ ] The same holds for at least one scalar on every action that has CLI
+      parameters, not Format alone -- `-CleanCheck`, `-Platform`, `-BuildVerbosity`,
+      `-CoverageThreshold`, `-TestTimeoutSeconds`, `-CallGraphEngine`,
+      `-CodesignEngine`, `-IncVerPart`
+- [ ] A CLI array override REPLACES a job-level array rather than appending to it:
+      `-FormatPath source` + job "path": ["lib"] resolves to [source]
+- [ ] An unbound CLI parameter still leaves the job value untouched (the regression
+      this change could most easily cause -- assert a config-only resolve is
+      identical before and after)
+- [ ] `Assert-*Config` runs on the post-CLI resolved job, so `-BuildVerbosity minimal`
+      against a job with failOnWarning: true is REFUSED rather than silently
+      producing a gate that cannot fire (#24)
+- [ ] `-Platform Win32` against a matrix job collapses it to Win32, with a test
+      asserting that specific behaviour so it is a decision rather than a surprise
+- [ ] README precedence section (lines 192-202) and `docs/session-memory.md` updated;
+      CHANGELOG records the behaviour change explicitly
+- [ ] Every new test is verified to FAIL against the current code before the fix
+      (perturb, do not reason -- see docs/session-memory.md)
+---
+Title: examples/delphi-ci.json cannot be resolved at all -- verbosity 'minimal' + failOnWarning is refused, and no test ever resolves the example
+Issue: #32
+Labels: bug
+Body:
+`Invoke-DelphiCi -ConfigFile ./examples/delphi-ci.json` -- the exact command in
+CLAUDE.md's "Load the module and run it" section -- throws before running a single
+step. MEASURED, with no CLI overrides at all:
+
+    Invalid build configuration: failOnWarning/failOnHint cannot be used with
+    verbosity 'minimal'. Under MSBuild that verbosity suppresses what the counts
+    are read from ...
+
+The example's Build entry pairs "verbosity": "minimal" (line 144, repeated on the
+job at line 159) with "failOnWarning": true (line 149). #24 added that refusal to
+`Assert-BuildConfig` deliberately -- the combination produces a gate that cannot
+fire -- but the annotated example was not updated to match, so the file the README
+hands people as the reference for every option is itself invalid.
+
+The config fix is one word per site (minimal -> normal on the action and the job).
+The more useful half of this ticket is why nobody noticed.
+
+`Schema.Tests.ps1` has an It 'validates the annotated example config that ships
+beside it' which passes -- it runs `Test-Json` against
+`schemas/delphi-ci.schema.json`. The example is perfectly SCHEMA-valid; what
+rejects it is the RESOLVER, which no test ever points at the example. So the
+example has a gate on it that cannot catch the class of defect the example is most
+likely to acquire, which is the same shape as #25, #27 and #28: a check whose pass
+state does not depend on the thing it is supposed to be checking.
+
+Note this also makes the example a poor reproduction base for any other config
+bug -- it throws on load, so a user comparing their config against it gets an
+error that has nothing to do with their problem.
+
+Acceptance criteria:
+- [ ] `examples/delphi-ci.json` resolves without error under `Resolve-DelphiCiConfig`
+      with no overrides
+- [ ] A test RESOLVES the example (not just schema-validates it) and fails against
+      the current unfixed file -- verified by running it before the config fix
+- [ ] That test asserts the example still exercises a real pipeline (anti-vacuity:
+      an example trimmed to an empty pipeline must not pass it)
+- [ ] The example still demonstrates failOnWarning somewhere, since that is a
+      documented feature a config author copies from -- paired with a verbosity the
+      gate can actually read
+- [ ] Any OTHER shipped example config under `examples/` is covered by the same
+      test, so the next one added cannot be born broken

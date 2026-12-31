@@ -191,15 +191,29 @@ if (-not $run.Success) { exit 1 }
 
 ### Precedence (highest to lowest)
 
-1. Job-level properties in the pipeline
-2. Action-level properties in the pipeline
-3. CLI parameters (override defaults)
+1. **CLI parameters** -- anything explicitly passed on the command line
+2. Job-level properties in the pipeline
+3. Action-level properties in the pipeline
 4. JSON config file `defaults` section
 5. Built-in defaults
 
-CLI parameters override the defaults layer. Action-level and job-level
-properties in the pipeline config sit above CLI overrides for that
-specific entry.
+A CLI parameter wins over everything the config file says, including a value
+set directly on the pipeline entry or on one of its jobs. Only parameters the
+caller actually passed take part -- an unspecified parameter contributes
+nothing and leaves the config value alone.
+
+A CLI parameter also **replaces** an array rather than appending to it, so
+`-FormatPath source` against a job carrying `"path": ["lib"]` formats `source`
+only. Append semantics apply between the config's own layers (see below), where
+extending a parent list is the point.
+
+> **Changed in 0.4.38.** CLI parameters used to sit *below* the action- and
+> job-level properties, so `-FormatCheck $true` against a config that set
+> `"check": false` anywhere in its Format entry was a silent no-op (#31). If a
+> pipeline relied on a job value outranking the command line, it now does not.
+> The visible consequence is matrix builds: `-Platform Win32` against a job
+> declaring `"platform": ["Win32","Win64"]` now builds Win32 only instead of
+> both. Leave `-Platform` off to run the full matrix.
 
 ### Config file format (pipeline)
 

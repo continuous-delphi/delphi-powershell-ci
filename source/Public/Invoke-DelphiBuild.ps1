@@ -6,6 +6,23 @@ function Invoke-DelphiBuild {
 
         [string]$Platform = 'Win32',
 
+        # ENGINE ASYMMETRY, and the reason this one is NOT rejected the way IncludePath /
+        # Namespace / NoConfig are below: both engines accept it, they just do not mean the
+        # same thing by it, so there is nothing to refuse -- only something to know.
+        #
+        #   MSBuild  -> /p:Config=<value>, which SELECTS the matching configuration
+        #               PropertyGroup in the .dproj and brings every codegen switch it
+        #               carries (DCC_Optimize, DCC_DebugInformation, DCC_GenerateStackFrames,
+        #               symbol/assertion settings, and whatever else that group defines).
+        #   DCCBuild -> one conditional define, `-D<CONFIGURATION>` uppercased
+        #               (delphi-dccbuild.ps1 line ~700). Nothing else changes. A .dpr has no
+        #               configuration groups to select, so optimization and debug info stay
+        #               at dcc32's defaults plus whatever dcc32.cfg supplies.
+        #
+        # So `-Configuration Release -BuildEngine DCCBuild` does NOT produce an optimized
+        # release build -- it produces a default build that can see {$IFDEF RELEASE}. To get
+        # release CODEGEN out of DCCBuild, pass the switches yourself; the two engines agree
+        # on the configuration NAME and on nothing that follows from it.
         [string]$Configuration = 'Debug',
 
         [string]$Toolchain = 'Latest',

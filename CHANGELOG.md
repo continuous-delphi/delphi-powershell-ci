@@ -3,6 +3,59 @@
 All notable changes to this project will be documented in this file.
 
 ---
+## [0.4.38]
+- **Breaking:** CLI parameters now outrank action-level and job-level pipeline
+  properties instead of losing to them (#31). The precedence chain is now
+  built-in defaults > JSON `defaults` > action-level > job-level > CLI. The
+  reported symptom was `Invoke-DelphiCi -ConfigFile x.json -FormatCheck $true`
+  doing nothing: the CLI layer was folded into the DEFAULTS during resolution,
+  so any key the config stated explicitly beat anything typed on the command
+  line, silently. It affected every prefixed parameter on every action, not just
+  Format -- `-CleanCheck`, `-Platform`, `-BuildVerbosity` and the rest behaved
+  the same way, and the bundled `examples/delphi-ci.json` sets `"check"` on both
+  its Clean and Format entries, so the flags were no-ops against the repo's own
+  reference config. Two CLI parameters on one command line could even have
+  opposite precedence: `-ProjectFile` and friends are injected as a JOB (the top
+  layer) and always won, while everything else always lost.
+- A CLI array parameter now REPLACES the resolved array rather than appending to
+  it. The CLI layer already emitted the `key!` replacement suffix, but that was
+  defeated one layer up -- the job layer appends to an array base, so
+  `-FormatPath source` against a job carrying `"path": ["lib"]` formatted both.
+  `Merge-ActionConfig` gained a `-ReplaceArrays` switch for this; append
+  semantics are unchanged between the config's own layers, where extending a
+  parent list is the point.
+- **Migration note.** A pipeline that relied on a job value outranking the
+  command line will behave differently. The visible case is matrix builds:
+  `-Platform Win32` against a job declaring `"platform": ["Win32","Win64"]` now
+  builds Win32 only instead of both. Omit `-Platform` to run the full matrix.
+  This is asserted by a test so it stays a decision rather than a surprise.
+- The `Assert-*Config` validators now run on the post-CLI values, so the top
+  layer cannot smuggle in a combination they exist to refuse -- notably
+  `-BuildVerbosity minimal` against a job carrying `failOnWarning: true`, which
+  #24 rejects because it produces a gate that cannot fire.
+- Add the missing `Test*` parameters to `Get-DelphiCiConfig`
+  (`-TestExecute`, `-TestTimeoutSeconds`, `-TestBadge`, `-TestSummary*`, and the
+  rest). The Test action shipped in #29 with CLI parameters on `Invoke-DelphiCi`
+  and on `tools/delphi-ci.ps1` but none on the command whose whole purpose is to
+  show what a pipeline will do, so a Test override could not be inspected at all.
+- Document the `-Configuration` engine asymmetry on the parameter itself, by
+  symmetry with the three DCCBuild-only parameters `Invoke-DelphiBuild` already
+  guards. It is the one engine difference the wrapper does NOT reject, because
+  both engines accept the value -- they just disagree on what it does. Under
+  MSBuild it is `/p:Config=<value>`, which selects the matching `.dproj`
+  configuration PropertyGroup and every codegen switch in it; under DCCBuild it
+  becomes a single uppercased `-D<CONFIGURATION>` conditional define and nothing
+  else, because a `.dpr` has no configuration groups to select. So
+  `-Configuration Release -BuildEngine DCCBuild` is not an optimized build -- it
+  is a default build that can see `{$IFDEF RELEASE}`. A test reads the bundled
+  tool's source and fails if that stops being true, since a wholesale
+  bundled-tool refresh is otherwise free to make the comment a lie.
+- 22 tests cover the new precedence, one per action that builds a CLI layer,
+  with a drift guard that reads the resolver source and fails if an action gains
+  CLI parameters without a case. 18 of the 22 were measured failing against the
+  pre-fix resolver before the fix landed; the other 4 are non-regression guards.
+
+---
 ## [0.4.36]
 - Fix `-Toolchain <version>`, which had never worked: pinning to a specific
   Delphi version always failed with `delphi-inspect.ps1 exited with code 1`,

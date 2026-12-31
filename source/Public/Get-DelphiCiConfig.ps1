@@ -66,6 +66,24 @@ function Get-DelphiCiConfig {
         [bool]$CompressOverwrite,
         [bool]$CompressChecksum,
 
+        # Test defaults. Added with #31: the Test action shipped in #29 with CLI
+        # parameters on Invoke-DelphiCi but none here, so the command that exists to
+        # show what a pipeline will do could not be asked about a Test override at all.
+        [string]$TestExecute,
+        [string]$TestResultsFile,
+        [string]$TestArguments,
+        [int]$TestTimeoutSeconds,
+        [string]$TestBadge,
+        [string]$TestBadgeLabel,
+        [string]$TestReadme,
+        [string]$TestSummary,
+        [ValidateSet('compact', 'summary', 'detailed')]
+        [string]$TestSummaryLevel,
+        [string]$TestSummaryTitle,
+        [switch]$TestIncludeTimes,
+        [switch]$TestFailOnIgnored,
+        [switch]$TestAllowFailure,
+
         # Coverage defaults
         [string]$CoverageExecute,
         [string]$CoverageMapFile,
@@ -172,6 +190,19 @@ function Get-DelphiCiConfig {
     if ($PSBoundParameters.ContainsKey('CompressDestination'))           { $overrides['CompressDestination']          = $CompressDestination }
     if ($PSBoundParameters.ContainsKey('CompressOverwrite'))             { $overrides['CompressOverwrite']            = $CompressOverwrite }
     if ($PSBoundParameters.ContainsKey('CompressChecksum'))              { $overrides['CompressChecksum']             = $CompressChecksum }
+    if ($PSBoundParameters.ContainsKey('TestExecute'))                   { $overrides['TestExecute']                  = $TestExecute }
+    if ($PSBoundParameters.ContainsKey('TestResultsFile'))               { $overrides['TestResultsFile']              = $TestResultsFile }
+    if ($PSBoundParameters.ContainsKey('TestArguments'))                 { $overrides['TestArguments']                = $TestArguments }
+    if ($PSBoundParameters.ContainsKey('TestTimeoutSeconds'))            { $overrides['TestTimeoutSeconds']           = $TestTimeoutSeconds }
+    if ($PSBoundParameters.ContainsKey('TestBadge'))                     { $overrides['TestBadge']                    = $TestBadge }
+    if ($PSBoundParameters.ContainsKey('TestBadgeLabel'))                { $overrides['TestBadgeLabel']               = $TestBadgeLabel }
+    if ($PSBoundParameters.ContainsKey('TestReadme'))                    { $overrides['TestReadme']                   = $TestReadme }
+    if ($PSBoundParameters.ContainsKey('TestSummary'))                   { $overrides['TestSummary']                  = $TestSummary }
+    if ($PSBoundParameters.ContainsKey('TestSummaryLevel'))              { $overrides['TestSummaryLevel']             = $TestSummaryLevel }
+    if ($PSBoundParameters.ContainsKey('TestSummaryTitle'))              { $overrides['TestSummaryTitle']             = $TestSummaryTitle }
+    if ($PSBoundParameters.ContainsKey('TestIncludeTimes'))              { $overrides['TestIncludeTimes']             = [bool]$TestIncludeTimes }
+    if ($PSBoundParameters.ContainsKey('TestFailOnIgnored'))             { $overrides['TestFailOnIgnored']            = [bool]$TestFailOnIgnored }
+    if ($PSBoundParameters.ContainsKey('TestAllowFailure'))              { $overrides['TestAllowFailure']             = [bool]$TestAllowFailure }
     if ($PSBoundParameters.ContainsKey('CoverageExecute'))               { $overrides['CoverageExecute']              = $CoverageExecute }
     if ($PSBoundParameters.ContainsKey('CoverageMapFile'))               { $overrides['CoverageMapFile']              = $CoverageMapFile }
     if ($PSBoundParameters.ContainsKey('CoverageDproj'))                 { $overrides['CoverageDproj']                = $CoverageDproj }
