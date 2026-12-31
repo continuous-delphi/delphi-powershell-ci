@@ -33,25 +33,6 @@ present in `source/Public/Invoke-DelphiClean.ps1` and documented in
 
 ---
 
-## Code coverage tool landscape
-
-_Type: project. Originally recorded ~2026-05._
-
-The user is building a code coverage tool called **radCodeCoverage**, which was
-reaching its RC1 phase. It supports DelphiCodeCoverage-compatible command-line
-parameters (a decision the user may revisit).
-
-**Why:** DelphiCodeCoverage's CLI usability is poor -- too many odd parameters
-and weak documentation. A `delphi-coverage` wrapper would simplify usage.
-
-**How to apply:** When designing `delphi-coverage`, abstract the engine so
-multiple tools can be supported (DelphiCodeCoverage first, radCodeCoverage
-later, potentially Coverage Validator). Don't hardcode to one engine's CLI --
-use an engine property similar to how `delphi-powershell-ci` uses an engine
-selector (MSBuild / DCCBuild) for builds.
-
----
-
 ## New markdown/txt/bat docs are gitignored -- keep docs in tracked files
 
 _Type: project. Recorded 2026-09-03 (during #17)._
