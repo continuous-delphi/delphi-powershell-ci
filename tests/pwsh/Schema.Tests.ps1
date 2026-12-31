@@ -275,6 +275,15 @@ Describe 'delphi-ci.schema.json -- the schema file itself' -ForEach $fileCases {
         # every $defs block sets additionalProperties:false. An example that
         # the schema rejects shows up as red squiggles on the file we hand
         # people as the reference -- and nothing else compares the two.
+        #
+        # THIS TEST PASSING DOES NOT MEAN THE EXAMPLE WORKS (#32). It constrains
+        # keys and value sets; it cannot see a relationship BETWEEN two
+        # individually valid values. The example sat here schema-valid and
+        # resolver-INVALID for #24's whole life -- failOnWarning beside verbosity
+        # 'minimal' -- while this test stayed green. The other half of the pair,
+        # which actually resolves every example config, is
+        # 'the shipped example configs actually resolve (#32)' in
+        # Get-DelphiCiConfig.Tests.ps1. Both are needed; neither substitutes.
         $raw = Get-Content -LiteralPath $ExampleFile -Raw
 
         # Anti-vacuity: validating {} would pass. Assert the document actually

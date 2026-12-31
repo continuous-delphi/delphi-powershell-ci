@@ -1439,6 +1439,7 @@ Acceptance criteria:
 ---
 Title: examples/delphi-ci.json cannot be resolved at all -- verbosity 'minimal' + failOnWarning is refused, and no test ever resolves the example
 Issue: #32
+Status: closed
 Labels: bug
 Body:
 `Invoke-DelphiCi -ConfigFile ./examples/delphi-ci.json` -- the exact command in

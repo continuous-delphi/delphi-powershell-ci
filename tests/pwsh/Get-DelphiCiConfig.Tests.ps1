@@ -1363,4 +1363,70 @@ Describe 'Get-DelphiCiConfig' {
 
     }
 
+    Context 'the shipped example configs actually resolve (#32)' {
+
+        # SCHEMA-VALID IS NOT RESOLVABLE, and examples/delphi-ci.json proved it: it passed
+        # Schema.Tests.ps1's 'validates the annotated example config that ships beside it'
+        # for its whole life while `Invoke-DelphiCi -ConfigFile ./examples/delphi-ci.json`
+        # -- the command in CLAUDE.md -- threw before running a single step. #24 taught
+        # Assert-BuildConfig to refuse failOnWarning beside verbosity 'minimal' (a gate
+        # that cannot fire) and the example was not updated with it, so the file handed to
+        # config authors as the reference was itself invalid.
+        #
+        # Test-Json cannot catch this class of defect at all: the schema constrains KEYS
+        # and value sets, while what broke here is a relationship BETWEEN two valid values.
+        # Only the resolver knows those rules, so only the resolver can check the example.
+
+        It 'resolves every example config under examples/ without throwing' {
+            $examplesDir = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..' 'examples'))
+
+            # Keyed on the resolver's own contract -- a config file is one that declares a
+            # 'pipeline' -- rather than on a filename, so an example added later is covered
+            # automatically and a non-config .json under examples/ is not swept in.
+            $configs = @(Get-ChildItem -LiteralPath $examplesDir -Filter '*.json' -Recurse -File |
+                Where-Object {
+                    try { $null -ne ((Get-Content -LiteralPath $_.FullName -Raw | ConvertFrom-Json).PSObject.Properties['pipeline']) }
+                    catch { $false }
+                })
+
+            # A glob that matched nothing passes every assertion below it, which is the
+            # failure shape this whole file keeps running into. Name the count.
+            @($configs).Count | Should -BeGreaterThan 0 -Because "no example config with a 'pipeline' was found under $examplesDir -- the glob matched nothing, so nothing was checked"
+
+            $failures = foreach ($c in $configs) {
+                try { $null = Get-DelphiCiConfig -ConfigFile $c.FullName }
+                catch { "$($c.Name): $($_.Exception.Message)" }
+            }
+            @($failures) | Should -BeNullOrEmpty -Because "an example config that the resolver rejects is handed to users as the reference: $(@($failures) -join ' | ')"
+        }
+
+        It 'checks an example that exercises a real pipeline, not an empty one' {
+            # Anti-vacuity for the test above: `{"pipeline":[]}` resolves perfectly and
+            # would sail through it. Assert the annotated example still demonstrates a
+            # substantial pipeline, so trimming it cannot quietly weaken the gate.
+            $example = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..' 'examples' 'delphi-ci.json'))
+            $config  = Get-DelphiCiConfig -ConfigFile $example
+
+            @($config.Pipeline).Count | Should -BeGreaterThan 5 -Because "the annotated example should demonstrate a real pipeline; it resolved $(@($config.Pipeline).Count) actions"
+            @($config.Pipeline | Where-Object { $_.Action -eq 'Build' } | ForEach-Object { $_.Jobs }).Count |
+                Should -BeGreaterThan 0 -Because 'a reference config with no build job demonstrates nothing about the engine that resolves it'
+        }
+
+        It 'still demonstrates failOnWarning on a job whose verbosity the gate can read' {
+            # The fix for #32 could have been to delete failOnWarning from the example,
+            # which would resolve and teach nothing -- the feature is documented and copied
+            # from here. So assert the DEMONSTRATION survives, not merely the resolution:
+            # at least one build job with the gate on AND a verbosity #24 permits.
+            $example = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..' 'examples' 'delphi-ci.json'))
+            $jobs    = @(Get-DelphiCiConfig -ConfigFile $example |
+                         ForEach-Object { $_.Pipeline } |
+                         Where-Object { $_.Action -eq 'Build' } |
+                         ForEach-Object { $_.Jobs })
+
+            $gated = @($jobs | Where-Object { [bool]$_['failOnWarning'] -and $_['verbosity'] -notin @('quiet', 'minimal') })
+            @($gated).Count | Should -BeGreaterThan 0 -Because "the example must keep showing a usable failOnWarning gate; its build jobs resolved to $(($jobs | ForEach-Object { "$($_['name'])=failOnWarning:$($_['failOnWarning']),verbosity:$($_['verbosity'])" }) -join '; ')"
+        }
+
+    }
+
 }

@@ -3,6 +3,29 @@
 All notable changes to this project will be documented in this file.
 
 ---
+## [0.4.39]
+- Fix `examples/delphi-ci.json`, which could not be resolved at all (#32).
+  `Invoke-DelphiCi -ConfigFile ./examples/delphi-ci.json` -- the command CLAUDE.md
+  gives for running a config -- threw before a single step ran, because the Build
+  entry paired `"verbosity": "minimal"` with `"failOnWarning": true`. #24 added
+  that refusal deliberately (the combination produces a gate that cannot fire)
+  but the annotated example was never updated with it, so the file handed to
+  config authors as the reference for every option was itself invalid. Both the
+  action-level and the job-level verbosity needed correcting -- fixing only the
+  action still throws on the Main App job's own override. `failOnWarning` stays
+  on, at a verbosity the gate can actually read.
+- Add a test that RESOLVES every example config under `examples/` rather than
+  only schema-validating it. `Schema.Tests.ps1` had an example check that passed
+  for the defect's entire life: `Test-Json` constrains keys and value sets, and
+  cannot see an invalid relationship BETWEEN two individually valid values, which
+  is what this was. The new test keys off the resolver's own contract -- a config
+  file is one declaring a `pipeline` -- so an example added later is covered
+  without being named, and it fails loudly if the glob matches nothing rather
+  than passing having checked zero files. Two companion assertions stop the gate
+  being weakened by trimming the example to an empty pipeline or by deleting
+  `failOnWarning` instead of fixing it; both were measured firing.
+
+---
 ## [0.4.38]
 - **Breaking:** CLI parameters now outrank action-level and job-level pipeline
   properties instead of losing to them (#31). The precedence chain is now
