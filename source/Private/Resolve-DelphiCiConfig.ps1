@@ -161,9 +161,17 @@ function Resolve-DelphiCiConfig {
     # -------------------------------------------------------------------------
     # Merge JSON "defaults" section onto built-in defaults
     # -------------------------------------------------------------------------
+    # $defaultsOrigin tracks which LAYER each key's value came from, in parallel with the
+    # merge that produced it (#34). Error messages about an INHERITED value are otherwise
+    # unactionable: the offending key may not appear anywhere in the block the error names
+    # -- see the example's 'Tests' job, which states neither verbosity nor failOnWarning.
     $effectiveDefaults = @{}
+    $defaultsOrigin    = @{}
     foreach ($actionType in $builtInDefaults.Keys) {
         $effectiveDefaults[$actionType] = $builtInDefaults[$actionType].Clone()
+        $origin = @{}
+        foreach ($k in $builtInDefaults[$actionType].Keys) { $origin[$k] = 'the built-in defaults' }
+        $defaultsOrigin[$actionType] = $origin
     }
 
     if ($null -ne $json -and $json.PSObject.Properties['defaults']) {
@@ -173,7 +181,9 @@ function Resolve-DelphiCiConfig {
                 $layer = ConvertTo-Hashtable $jsonDefaults.$actionType
                 $effectiveDefaults[$actionType] = Merge-ActionConfig `
                     -Base  $effectiveDefaults[$actionType] `
-                    -Layer $layer
+                    -Layer $layer `
+                    -Provenance $defaultsOrigin[$actionType] `
+                    -LayerName "the config file defaults.$actionType section"
             }
         }
     }
@@ -491,8 +501,14 @@ function Resolve-DelphiCiConfig {
         # Extract action-level properties (everything except 'action' and 'jobs')
         $actionLayer = ConvertTo-ActionLayer $entry
 
+        # Each entry starts from its own COPY of the defaults provenance -- two Build
+        # entries in one pipeline diverge from here, so a shared map would have the
+        # second overwrite the first's origins.
+        $actionOrigin = if ($defaultsOrigin.ContainsKey($actionType)) { $defaultsOrigin[$actionType].Clone() } else { @{} }
+
         # Merge base + action-level to produce action defaults
-        $actionDefaults = Merge-ActionConfig -Base $base -Layer $actionLayer
+        $actionDefaults = Merge-ActionConfig -Base $base -Layer $actionLayer `
+            -Provenance $actionOrigin -LayerName "the $actionName action entry"
 
         # CLI is the top layer (#31). Applied here as well as onto each resolved job
         # because an action with no jobs is dispatched from these defaults (Clean and
@@ -501,13 +517,14 @@ function Resolve-DelphiCiConfig {
         # exist to refuse and reach the tool unchecked.
         $cliLayer = if ($cliLayers.ContainsKey($actionType)) { $cliLayers[$actionType] } else { $null }
         if ($null -ne $cliLayer) {
-            $actionDefaults = Merge-ActionConfig -Base $actionDefaults -Layer $cliLayer -ReplaceArrays
+            $actionDefaults = Merge-ActionConfig -Base $actionDefaults -Layer $cliLayer -ReplaceArrays `
+                -Provenance $actionOrigin -LayerName 'a command-line parameter'
         }
 
         # Validate action defaults for known action types
         switch ($actionType) {
             'clean'    { Assert-CleanConfig    $actionDefaults }
-            'build'    { Assert-BuildConfig    $actionDefaults -Scope "the $actionName action defaults" }
+            'build'    { Assert-BuildConfig    $actionDefaults -Scope "the $actionName action defaults" -Provenance $actionOrigin }
             'incver'   { Assert-IncVerConfig   $actionDefaults }
             'copy'     { Assert-CopyConfig     $actionDefaults }
             'compress' { Assert-CompressConfig $actionDefaults }
@@ -545,7 +562,9 @@ function Resolve-DelphiCiConfig {
                 "$actionName job '$jobName'"
             }
 
-            $resolved = Merge-ActionConfig -Base $actionDefaults -Layer $jobLayer
+            $jobOrigin = $actionOrigin.Clone()
+            $resolved  = Merge-ActionConfig -Base $actionDefaults -Layer $jobLayer `
+                -Provenance $jobOrigin -LayerName $jobLabel
 
             # Re-apply the CLI layer ON TOP of the job (#31). It is already in
             # $actionDefaults, but the job layer merges over that -- so without this a
@@ -554,7 +573,8 @@ function Resolve-DelphiCiConfig {
             # layer APPENDS to an array base, so `-FormatPath source` against a job
             # carrying "path": ["lib"] would otherwise resolve to both.
             if ($null -ne $cliLayer) {
-                $resolved = Merge-ActionConfig -Base $resolved -Layer $cliLayer -ReplaceArrays
+                $resolved = Merge-ActionConfig -Base $resolved -Layer $cliLayer -ReplaceArrays `
+                    -Provenance $jobOrigin -LayerName 'a command-line parameter'
             }
 
             $resolved['name'] = $jobName
@@ -570,7 +590,7 @@ function Resolve-DelphiCiConfig {
                 #
                 # -Scope is what distinguishes this throw from the action-level one above (#33);
                 # without it both scopes produced the same text and a partial fix looked like none.
-                Assert-BuildConfig $resolved -Scope $jobLabel
+                Assert-BuildConfig $resolved -Scope $jobLabel -Provenance $jobOrigin
             }
 
             $resolvedJobs.Add($resolved)
@@ -779,6 +799,55 @@ function Assert-CleanConfig {
     }
 }
 
+function Format-ConfigOrigin {
+    <#
+    .SYNOPSIS
+        Renders the "where did this value come from" footer appended to a build
+        validation error (#34).
+
+    .DESCRIPTION
+        A standalone function rather than a scriptblock closing over its caller's
+        variables, for two reasons. It is independently testable, and PSScriptAnalyzer's
+        PSReviewUnusedParameter does not follow a capture into a scriptblock -- it
+        reported Assert-BuildConfig's -Provenance as declared-but-unused when the only
+        reference was inside one. Passing the data explicitly is the fix the lint gate
+        was asking for, not a false positive to suppress.
+
+        Returns '' when there is nothing to say, so callers can concatenate
+        unconditionally.
+
+    .PARAMETER Scope
+        The scope being validated. A value whose origin IS that scope is reported as
+        'set here' rather than named, because that is the case needing no further
+        pointing -- the reader is already looking at it.
+    #>
+    [OutputType([string])]
+    param(
+        [hashtable]$Config,
+        [AllowNull()]
+        [hashtable]$Provenance,
+        [string]$Scope,
+        [string[]]$Keys
+    )
+
+    if ($null -eq $Provenance) { return '' }
+
+    $lines = foreach ($k in $Keys) {
+        if (-not $Config.ContainsKey($k)) { continue }
+        $val   = $Config[$k]
+        # Booleans render as PowerShell's True/False otherwise, which does not match the
+        # lower-case true/false a JSON author wrote and would be looked for.
+        $shown = if ($val -is [bool]) { $val.ToString().ToLower() } else { "'$val'" }
+        $from  = if (-not $Provenance.ContainsKey($k)) { 'an unrecorded layer' }
+                 elseif ($Provenance[$k] -eq $Scope)   { 'set here' }
+                 else                                  { $Provenance[$k] }
+        "  {0,-15} {1,-10} <- {2}" -f $k, $shown, $from
+    }
+
+    if (@($lines).Count -eq 0) { return '' }
+    return "`n" + (@($lines) -join "`n")
+}
+
 function Assert-BuildConfig {
     <#
     .SYNOPSIS
@@ -800,10 +869,23 @@ function Assert-BuildConfig {
 
         Optional: omitted, the messages read exactly as they did before, so the function
         remains usable on its own.
+
+    .PARAMETER Provenance
+        Optional key -> layer-description map from Merge-ActionConfig, used to append a
+        line per offending value naming WHERE it came from (#34).
+
+        Naming the scope (above) is not enough on its own, because the offending key may
+        not appear in that scope's own JSON at all. The example's 'Tests' job states
+        neither `verbosity` nor `failOnWarning`: told only "in Build job 'Tests'", a
+        reader opens that block, finds neither key, and has nothing to act on.
+
+        Also optional: omitted, no origin lines are appended.
     #>
     param(
         [hashtable]$Config,
-        [string]$Scope = ''
+        [string]$Scope = '',
+        [AllowNull()]
+        [hashtable]$Provenance
     )
 
     $validEngines     = @('MSBuild', 'DCCBuild')
@@ -813,13 +895,13 @@ function Assert-BuildConfig {
     $where = if ([string]::IsNullOrWhiteSpace($Scope)) { '' } else { " in $Scope" }
 
     if ($Config.ContainsKey('engine') -and $Config['engine'] -notin $validEngines) {
-        throw "Invalid build engine '$($Config['engine'])'$where. Valid values: $($validEngines -join ', ')"
+        throw "Invalid build engine '$($Config['engine'])'$where. Valid values: $($validEngines -join ', ')$(Format-ConfigOrigin -Config $Config -Provenance $Provenance -Scope $Scope -Keys 'engine')"
     }
     if ($Config.ContainsKey('verbosity') -and $Config['verbosity'] -notin $validVerbosities) {
-        throw "Invalid build verbosity '$($Config['verbosity'])'$where. Valid values: $($validVerbosities -join ', ')"
+        throw "Invalid build verbosity '$($Config['verbosity'])'$where. Valid values: $($validVerbosities -join ', ')$(Format-ConfigOrigin -Config $Config -Provenance $Provenance -Scope $Scope -Keys 'verbosity')"
     }
     if ($Config.ContainsKey('target') -and $Config['target'] -notin $validTargets) {
-        throw "Invalid build target '$($Config['target'])'$where. Valid values: $($validTargets -join ', ')"
+        throw "Invalid build target '$($Config['target'])'$where. Valid values: $($validTargets -join ', ')$(Format-ConfigOrigin -Config $Config -Provenance $Provenance -Scope $Scope -Keys 'target')"
     }
 
     # The diagnostic gates are validated as REAL booleans (#24). PowerShell's [bool] cast makes any
@@ -830,7 +912,7 @@ function Assert-BuildConfig {
     foreach ($gateKey in @('failOnWarning', 'failOnHint')) {
         if (-not $Config.ContainsKey($gateKey)) { continue }
         if ($Config[$gateKey] -isnot [bool]) {
-            throw "Invalid build $gateKey '$($Config[$gateKey])'$where. Expected a boolean (true or false), unquoted in JSON -- a quoted string is not a boolean and would read as off while gating every build."
+            throw "Invalid build $gateKey '$($Config[$gateKey])'$where. Expected a boolean (true or false), unquoted in JSON -- a quoted string is not a boolean and would read as off while gating every build.$(Format-ConfigOrigin -Config $Config -Provenance $Provenance -Scope $Scope -Keys $gateKey)"
         }
     }
 
@@ -853,10 +935,14 @@ function Assert-BuildConfig {
                 ($Config.ContainsKey('failOnHint')    -and $Config['failOnHint']))
     if ($gatesOn -and $Config.ContainsKey('verbosity') -and $Config['verbosity'] -in @('quiet', 'minimal')) {
         $engineName = if ($Config.ContainsKey('engine')) { $Config['engine'] } else { 'MSBuild' }
+        # Report the verbosity AND whichever gate is actually on -- the pairing is the
+        # fault, so naming one half leaves the reader guessing at the other.
+        $gateKeys = @('verbosity') + @(@('failOnWarning', 'failOnHint') | Where-Object { $Config.ContainsKey($_) -and $Config[$_] })
         throw ("Invalid build configuration$where" + ": failOnWarning/failOnHint cannot be used with verbosity '$($Config['verbosity'])'. " +
                "Under $engineName that verbosity suppresses what the counts are read from (msbuild omits its 'N Warning(s)' " +
                "summary below 'normal'; dcc 'quiet' passes -Q), so the gate would report 0 while the diagnostics sit in the " +
-               "build log. Use 'normal' or higher, or turn the gate off.")
+               "build log. Use 'normal' or higher, or turn the gate off." +
+               (Format-ConfigOrigin -Config $Config -Provenance $Provenance -Scope $Scope -Keys $gateKeys))
     }
 }
 

@@ -3,6 +3,41 @@
 All notable changes to this project will be documented in this file.
 
 ---
+## [0.4.41]
+- Build validation errors now name the LAYER each offending value came from (#34),
+  which is the case naming the scope (#33) could not reach. Told only
+  "in Build job 'Tests'", a reader opens that block and finds neither offending key
+  -- the example's Tests job states neither `verbosity` nor `failOnWarning`, both
+  inherited. Errors now carry an origin line per value:
+
+      Invalid build configuration in Build job 'Tests': failOnWarning/failOnHint
+      cannot be used with verbosity 'minimal'. ...
+        verbosity       'minimal'  <- the Build action entry
+        failOnWarning   true       <- set here
+
+  Origins distinguish the built-in defaults, the config file `defaults.<action>`
+  section, the action entry, the job itself (reported as `set here`, since the reader
+  is already looking at it) and a command-line parameter. That last one matters
+  because since 0.4.38 a CLI value outranks the file, so the offending value may have
+  no corresponding line in the JSON at all -- pointing at the file would send the
+  reader hunting for something that is not there.
+- `Merge-ActionConfig` takes an optional `-Provenance` hashtable plus `-LayerName`,
+  recording the origin as a BY-PRODUCT of the merge rather than re-deriving it
+  afterwards. Re-deriving would be a second implementation of the precedence rules,
+  and 0.4.38 has already changed those once; a by-product cannot drift from the merge
+  that produces it. Omitting both leaves the merge behaving exactly as before. For an
+  appended array or a shallow-merged object the recorded layer is the last
+  contributor, not the sole source, since no single layer owns that result -- only
+  scalars have an unambiguous origin, and scalars are all these messages report.
+- **Decided, not left implicit:** provenance is NOT surfaced on `Get-DelphiCiConfig`
+  output. The labels are prose written for error text, and exposing them as data
+  would freeze human-readable strings into a public contract; per-job provenance
+  would also mean either polluting each job hashtable with an extra key or
+  restructuring the `Jobs` array. A useful version would expose a structured form
+  (layer kind plus identifier), which is its own design decision rather than a
+  by-product of this one.
+
+---
 ## [0.4.40]
 - Build validation errors now name the scope they came from (#33, Part A). Build is
   the only action validated twice -- once on the action defaults, then again on each

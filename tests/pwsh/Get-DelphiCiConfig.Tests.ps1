@@ -1473,6 +1473,131 @@ Describe 'Get-DelphiCiConfig' {
 
     }
 
+    Context 'build validation errors name the layer each value came from (#34)' {
+
+        # Naming the scope (#33) is not enough when the offending key is INHERITED: the
+        # reader opens the block the error names, finds neither key, and has nothing to
+        # act on. Provenance is tracked as a by-product of the real merge rather than
+        # re-derived afterwards, so it cannot drift from the precedence rules (#31
+        # changed those once already).
+
+        It 'names the action entry when the job inherits the offending verbosity' {
+            # The canonical case: the job block states only failOnWarning. verbosity
+            # reaches it from the action entry, so the action scope itself is valid and
+            # the fault only forms at the job -- where the key is nowhere to be seen.
+            $cfgFile = Join-Path $TestDrive 'prov-inherited.json'
+            Set-Content -LiteralPath $cfgFile -Value (@{
+                pipeline = @(@{ action = 'Build'; verbosity = 'minimal'
+                                jobs = @(@{ name = 'Tests'; projectFile = 'a.dproj'; failOnWarning = $true }) })
+            } | ConvertTo-Json -Depth 6)
+
+            $err = { Get-DelphiCiConfig -ConfigFile $cfgFile } | Should -Throw -PassThru
+            $err.Exception.Message | Should -BeLike "*in Build job 'Tests'*"
+            $err.Exception.Message | Should -BeLike '*verbosity*<- the Build action entry*' -Because 'the job block does not contain verbosity at all, so the error must say where it came from'
+        }
+
+        It 'says "set here" when the value originates in the scope being validated' {
+            $cfgFile = Join-Path $TestDrive 'prov-sethere.json'
+            Set-Content -LiteralPath $cfgFile -Value (@{
+                pipeline = @(@{ action = 'Build'; failOnWarning = $true
+                                jobs = @(@{ name = 'Main App'; projectFile = 'a.dproj'; verbosity = 'minimal' }) })
+            } | ConvertTo-Json -Depth 6)
+
+            $err = { Get-DelphiCiConfig -ConfigFile $cfgFile } | Should -Throw -PassThru
+            $err.Exception.Message | Should -BeLike '*verbosity*<- set here*' -Because 'the job sets verbosity itself; pointing elsewhere would be wrong'
+            $err.Exception.Message | Should -BeLike '*failOnWarning*<- the Build action entry*' -Because 'the other half of the pair IS inherited'
+        }
+
+        It 'names the config file defaults section' {
+            $cfgFile = Join-Path $TestDrive 'prov-defaults.json'
+            Set-Content -LiteralPath $cfgFile -Value (@{
+                defaults = @{ build = @{ verbosity = 'minimal' } }
+                pipeline = @(@{ action = 'Build'; failOnWarning = $true
+                                jobs = @(@{ name = 'Tests'; projectFile = 'a.dproj' }) })
+            } | ConvertTo-Json -Depth 6)
+
+            $err = { Get-DelphiCiConfig -ConfigFile $cfgFile } | Should -Throw -PassThru
+            $err.Exception.Message | Should -BeLike '*verbosity*<- the config file defaults.build section*'
+        }
+
+        It 'reports a command-line value as coming from the command line, not the file' {
+            # Since #31 the CLI layer outranks the file, so a resolved value may have no
+            # corresponding line in the JSON at all. Pointing at the file would send the
+            # reader hunting for something that is not there.
+            $cfgFile = Join-Path $TestDrive 'prov-cli.json'
+            Set-Content -LiteralPath $cfgFile -Value (@{
+                pipeline = @(@{ action = 'Build'; jobs = @(@{ name = 'Tests'; projectFile = 'a.dproj'; failOnWarning = $true }) })
+            } | ConvertTo-Json -Depth 6)
+
+            $err = { Get-DelphiCiConfig -ConfigFile $cfgFile -BuildVerbosity 'minimal' } | Should -Throw -PassThru
+            $err.Exception.Message | Should -BeLike '*verbosity*<- a command-line parameter*'
+            $err.Exception.Message | Should -Not -BeLike '*verbosity*<- the config file*' -Because 'the value is not in the file'
+        }
+
+        It 'reports both halves of the gate pairing, not just the verbosity' {
+            $cfgFile = Join-Path $TestDrive 'prov-both.json'
+            Set-Content -LiteralPath $cfgFile -Value (@{
+                pipeline = @(@{ action = 'Build'; verbosity = 'quiet'; failOnHint = $true
+                                jobs = @(@{ name = 'Tests'; projectFile = 'a.dproj' }) })
+            } | ConvertTo-Json -Depth 6)
+
+            $err = { Get-DelphiCiConfig -ConfigFile $cfgFile } | Should -Throw -PassThru
+            $err.Exception.Message | Should -BeLike '*verbosity*<-*'
+            $err.Exception.Message | Should -BeLike '*failOnHint*<-*' -Because 'the PAIRING is the fault, so naming one half leaves the other to guess at'
+            $err.Exception.Message | Should -Not -BeLike '*failOnWarning *<-*' -Because 'failOnWarning is off here and is not part of this fault'
+        }
+
+        It 'names the origin on the <Case> fault too' -ForEach @(
+            @{ Case = 'engine'; Defaults = @{ engine = 'Turbo' };        Expect = '*engine*<- the config file defaults.build section*' }
+            @{ Case = 'target'; Defaults = @{ target = 'Publish' };      Expect = '*target*<- the config file defaults.build section*' }
+        ) {
+            $cfgFile = Join-Path $TestDrive "prov-$Case.json"
+            Set-Content -LiteralPath $cfgFile -Value (@{
+                defaults = @{ build = $Defaults }
+                pipeline = @(@{ action = 'Build'; jobs = @(@{ name = 'Tests'; projectFile = 'a.dproj' }) })
+            } | ConvertTo-Json -Depth 6)
+
+            $err = { Get-DelphiCiConfig -ConfigFile $cfgFile } | Should -Throw -PassThru
+            $err.Exception.Message | Should -BeLike $Expect
+        }
+
+        It 'reproduces the inherited half against the real example file' {
+            # Criterion fidelity, with a caveat recorded in the ticket: the example's
+            # PRE-FIX content cannot reach its Tests job, because the action scope fails
+            # first and aborts resolution. Correcting the action only -- the exact step
+            # the reviewer took -- reaches the Main App job, where failOnWarning is
+            # inherited while verbosity is set locally. That is the real inherited case
+            # the shipped file can produce.
+            $example = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..' 'examples' 'delphi-ci.json'))
+            $shipped = Get-Content -LiteralPath $example -Raw
+
+            $broken = $shipped -replace '"verbosity": "normal"', '"verbosity": "minimal"'
+            $broken | Should -Not -Be $shipped -Because 'the perturbation must actually re-break the example'
+            $actionOnly = $broken -replace '("defines": \["RELEASE_MODE"\],\r?\n\s*"verbosity": )"minimal"', '$1"normal"'
+            $actionOnly | Should -Not -Be $broken -Because 'the action-level correction must actually apply'
+
+            $cfgFile = Join-Path $TestDrive 'example-action-only-prov.json'
+            Set-Content -LiteralPath $cfgFile -Value $actionOnly -NoNewline
+
+            $err = { Get-DelphiCiConfig -ConfigFile $cfgFile } | Should -Throw -PassThru
+            $err.Exception.Message | Should -BeLike "*in Build job 'Main App'*"
+            $err.Exception.Message | Should -BeLike '*failOnWarning*<- the Build action entry*' -Because "the Main App block does not contain failOnWarning; it is inherited"
+            $err.Exception.Message | Should -BeLike '*verbosity*<- set here*' -Because 'Main App does set its own verbosity'
+        }
+
+        It 'appends nothing when no provenance is supplied' {
+            # -Provenance is optional so the validator stays usable standalone. Called
+            # without it the message must be exactly what it was before #34.
+            $msg = & (Get-Module Delphi.PowerShell.CI) {
+                try { Assert-BuildConfig @{ engine = 'Turbo' } -Scope 'the Build action defaults'; '' }
+                catch { $_.Exception.Message }
+            }
+            $msg | Should -Be "Invalid build engine 'Turbo' in the Build action defaults. Valid values: MSBuild, DCCBuild"
+            $msg | Should -Not -BeLike '*<-*'
+        }
+
+    }
+
     Context 'the shipped example configs actually resolve (#32)' {
 
         # SCHEMA-VALID IS NOT RESOLVABLE, and examples/delphi-ci.json proved it: it passed

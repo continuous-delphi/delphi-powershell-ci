@@ -1593,6 +1593,7 @@ Acceptance criteria:
 ---
 Title: Build validation errors name the scope but not which LAYER supplied the offending value, which is the case inheritance makes hardest
 Issue: #34
+Status: closed
 Labels: enhancement
 Body:
 Follow-up to #33, whose Part A shipped in 0.4.40. A build validation error now names
